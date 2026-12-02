@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, cpSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { validateProfiles, executionTimeoutSeconds, MAX_MCP_SERVERS, MCP_SERVER_NAME, type RunSettings, type RunnerProfile } from '../../../../src/runners/protocol'
+import { existsSync, mkdirSync, cpSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { validateProfiles, validMcpTools, executionTimeoutSeconds, MAX_MCP_SERVERS, MAX_MCP_TOOLS, MAX_MCP_TOOLS_JSON, MAX_MCP_TOOLS_TOTAL, MAX_PROFILES_WITH_TOOLS, MCP_SERVER_NAME, mcpToolsBytes, type McpTools, type RunSettings, type RunnerProfile } from '../../../../src/runners/protocol'
 import { BENCHMARKS, type Benchmark } from '../../../../src/runners/benchmarks'
 import { fingerprintDirectory, hashDirectory, randomSecret, readJson, sha256, writeJson, type TaskExecutionMetadata, type TaskFingerprint } from './files'
 import { mergeAgent, mergePath, mergeStatus, selectMergeHarnesses } from '../merge'
 import { bundledAdapters } from './bundled-adapters'
-import { looksLikeToken } from './mcp-probe'
+import { looksLikeToken, probeMcpServers, type McpSnapshot } from './mcp-probe'
 
 type JsonObject = Record<string, unknown>
 type Descriptor = { id: string; title: string; benchmark: string; config: string; timeoutSeconds: number; envFile?: string; mcpEnvFile?: string; maxAttempts?: number; provider?: 'merge' }
@@ -71,6 +71,88 @@ export function validateMcpServers(value: unknown, harness: string): { names: st
   }
   if (new Set(names).size !== names.length) throw new Error('Give each MCP server a different name.')
   return { names: names.sort(), variables: [...variables].sort() }
+}
+
+/**
+ * Where a profile's latest MCP tool list is cached: a directory of its own
+ * beside the registry, named by profile ID, so it never replaces a config file.
+ */
+export const mcpToolsPath = (registry: string, id: string) => join(dirname(registry), 'mcp-tools', `${id}.json`)
+const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+const serversHash = (servers: unknown) => sha256(JSON.stringify(servers)).slice(0, 16)
+
+/** A cached tool list, or nothing when it is missing, unreadable, stale or out of bounds. */
+function readMcpTools(path: string, configuredNames: string[], servers: unknown): McpTools | undefined {
+  try {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    if (!stat?.isFile() || stat.size > 512_000) return undefined
+    const saved = readJson<{ probedAt?: unknown; serversHash?: unknown; servers?: unknown }>(path)
+    // A list probed for different servers describes something else.
+    if (saved.serversHash !== serversHash(servers) || typeof saved.probedAt !== 'string' || !Array.isArray(saved.servers)) return undefined
+    const list = (saved.servers as McpSnapshot[])
+      .filter(s => s && typeof s === 'object' && typeof s.name === 'string' && configuredNames.includes(s.name))
+      .slice(0, MAX_MCP_SERVERS)
+      .map(s => ({
+        name: s.name, status: s.status,
+        ...(s.server ? { server: { name: s.server.name, version: s.server.version } } : {}),
+        ...(s.toolsHash !== undefined ? { toolsHash: s.toolsHash } : {}),
+        ...(s.status === 'ok' ? { toolCount: s.toolCount ?? s.tools?.length ?? 0 } : {}),
+        ...(s.toolsIncomplete ? { toolsIncomplete: true } : {}),
+        ...(Array.isArray(s.details) ? { tools: s.details.slice(0, MAX_MCP_TOOLS).map(t => ({ name: t?.name, description: t?.description, params: t?.params, required: t?.required })) } : {}),
+        ...(s.error !== undefined ? { error: s.error } : {}),
+      }))
+    let result = { probedAt: saved.probedAt, servers: list } as McpTools
+    // Keep each profile's list small: shorten descriptions, then keep the first 25 tools.
+    if (JSON.stringify(result).length > MAX_MCP_TOOLS_JSON) result = shrink(result, 120)
+    if (JSON.stringify(result).length > MAX_MCP_TOOLS_JSON) result = shrink(result, 80, 25)
+    return validMcpTools(result, configuredNames) ? result : undefined
+  } catch { return undefined }
+}
+const shrink = (tools: McpTools, description: number, count = MAX_MCP_TOOLS): McpTools => ({ ...tools, servers: tools.servers.map(s => s.tools ? { ...s, tools: s.tools.slice(0, count).map(t => ({ ...t, description: typeof t.description === 'string' ? t.description.slice(0, description) : t.description })) } : s) })
+const withoutTools = (tools: McpTools): McpTools => ({ ...tools, servers: tools.servers.map(s => { const copy = { ...s }; delete copy.tools; return copy }) })
+
+/**
+ * Every profile's tool list travels in each worker heartbeat, in one Convex
+ * document with the whole catalog. Fit them into the bytes the catalog leaves:
+ * shorten descriptions, then keep only names and counts, and drop lists only as
+ * a last resort. Counts stay accurate.
+ */
+export function fitMcpTools<T extends Pick<RunnerProfile, 'mcpTools'>>(profiles: T[]): T[] {
+  const fits = (list: T[]) => { const size = mcpToolsBytes(list); return size.tools <= MAX_MCP_TOOLS_TOTAL && size.total <= MAX_PROFILES_WITH_TOOLS }
+  if (!profiles.some(p => p.mcpTools) || fits(profiles)) return profiles
+  for (const step of [(t: McpTools) => shrink(t, 80, 25), withoutTools]) {
+    const fitted = profiles.map(p => p.mcpTools ? { ...p, mcpTools: step(p.mcpTools) } : p)
+    if (fits(fitted)) return fitted
+    profiles = fitted
+  }
+  return profiles.map(p => { const copy = { ...p }; delete copy.mcpTools; return copy })
+}
+
+/**
+ * Ask every MCP server in the registry for its tools and cache the answers by
+ * profile, so a comparison can show them before it starts. A server that does
+ * not answer is recorded as such; this never blocks a run.
+ */
+export async function refreshMcpTools(file: string, profileIds?: string[]) {
+  const registry = readJson<{ profiles: Descriptor[] }>(file)
+  const pending = new Map<string, Promise<McpSnapshot[]>>()
+  for (const d of registry.profiles) {
+    if ((profileIds && !profileIds.includes(d.id)) || !PROFILE_ID.test(d.id)) continue
+    try {
+      const config = resolve(dirname(file), d.config)
+      // Never write a cache over a config someone placed inside the cache directory.
+      if (resolve(config).startsWith(resolve(dirname(mcpToolsPath(file, d.id))) + sep)) continue
+      const agent = (readJson<JsonObject>(config).agents as JsonObject[] | undefined)?.[0]
+      if (!agent || agent.mcp_servers === undefined) continue
+      const { variables } = validateMcpServers(agent.mcp_servers, String(agent.name))
+      const envFile = d.mcpEnvFile && (isAbsolute(d.mcpEnvFile) ? d.mcpEnvFile : resolve(dirname(file), d.mcpEnvFile))
+      const env = variables.length && envFile ? readMcpEnv(envFile, variables) : {}
+      const key = JSON.stringify({ servers: agent.mcp_servers, env })
+      let snapshots = pending.get(key)
+      if (!snapshots) { snapshots = probeMcpServers(agent.mcp_servers as never, env); pending.set(key, snapshots) }
+      writeJson(mcpToolsPath(file, d.id), { probedAt: new Date().toISOString(), serversHash: serversHash(agent.mcp_servers), servers: await snapshots })
+    } catch { /* An invalid profile is reported by loadProfiles; keep refreshing the rest. */ }
+  }
 }
 
 /** Read only the requested variables from a KEY=VALUE env file. */
@@ -152,8 +234,12 @@ export function loadProfiles(file: string, connectionDirectory = dirname(file)):
     const digest = sha256(JSON.stringify({ description, config: { ...config, tasks: taskHashes }, taskExecutionMetadata, ...(adapter ? { adapter } : {}) }))
     let envFile: string | undefined
     if (d.envFile) { envFile = isAbsolute(d.envFile) ? d.envFile : resolve(dirname(file), d.envFile); if (!existsSync(envFile)) throw new Error('The profile envFile does not exist on this machine.') }
-    return { public: { ...description, digest }, config, taskPaths, taskHashes, taskExecutionMetadata, envFile, ...(mcpEnvFile ? { mcpEnvFile } : {}), ...(d.provider === 'merge' ? { mergeConnection: mergePath(connectionDirectory) } : {}) }
+    // The tool list is informational: it describes the servers but is not part of the approval digest.
+    const mcpTools = mcp && PROFILE_ID.test(d.id) ? readMcpTools(mcpToolsPath(file, d.id), mcp.names, agent.mcp_servers) : undefined
+    return { public: { ...description, digest, ...(mcpTools ? { mcpTools } : {}) }, config, taskPaths, taskHashes, taskExecutionMetadata, envFile, ...(mcpEnvFile ? { mcpEnvFile } : {}), ...(d.provider === 'merge' ? { mergeConnection: mergePath(connectionDirectory) } : {}) }
   })
+  const fitted = fitMcpTools(loaded.map(p => p.public))
+  loaded.forEach((p, index) => { p.public = fitted[index] })
   validateProfiles(loaded.map(p => p.public))
   return loaded
 }

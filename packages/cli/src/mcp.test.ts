@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { connectMerge } from './merge'
-import { loadProfiles, readMcpSetup, setupMergeProfiles, snapshotProfile, validateMcpServers } from './runner/profiles'
+import { fitMcpTools, loadProfiles, mcpToolsPath, readMcpSetup, refreshMcpTools, setupMergeProfiles, snapshotProfile, validateMcpServers } from './runner/profiles'
 import { readJson, writeJson } from './runner/files'
 import { supervise, type Outcome } from './runner/supervisor'
 import type { Catalog } from '../../../harbor/gateway/catalog'
+import { MAX_MCP_TOOLS_TOTAL, MAX_PROFILES_WITH_TOOLS, mcpToolsBytes, validateProfiles, type McpTools, type RunnerProfile } from '../../../src/runners/protocol'
 
 const directories: string[] = []
 function state() { const path = mkdtempSync(join(tmpdir(), 'openeval-mcp-')); directories.push(path); return path }
@@ -99,6 +101,74 @@ test('MCP servers are checked before they reach Harbor', async () => {
   expect(() => setupMergeProfiles(directory, bundledTask, model, ['pi'], undefined, undefined, readMcpSetup(servers, env))).toThrow('MCP headers need')
 })
 
+test('refreshMcpTools records tool details without changing approval digests or leaking credentials', async () => {
+  let seenAuth = ''
+  const server = createServer((req, res) => {
+    seenAuth = String(req.headers.authorization ?? '')
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const msg = JSON.parse(body || '{}') as { id?: number; method?: string }
+      res.setHeader('content-type', 'application/json')
+      if (msg.method === 'initialize') {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'Context7', version: '4.7.3' } } }))
+      } else if (msg.method === 'tools/list') {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [
+          { name: 'query-docs', description: '\nQuery up-to-date docs.\nSecond line omitted.', inputSchema: { type: 'object', properties: { libraryId: { type: 'string' }, query: { type: 'string' }, language: { type: 'string' } }, required: ['libraryId', 'query'] } },
+          { name: 'resolve-library-id', description: 'Resolve package name.', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
+        ] } }))
+      } else {
+        res.statusCode = 202
+        res.end()
+      }
+    })
+  })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  const port = (server.address() as { port: number }).port
+  try {
+    const directory = state()
+    await connectMerge(directory, 'merge-test-key', async () => catalog)
+    const serversFile = join(directory, 'servers.json'), envFile = join(directory, 'mcp.env')
+    writeFileSync(serversFile, JSON.stringify({ servers: [
+      { name: 'context7', transport: 'streamable-http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: 'Bearer ${CONTEXT7_KEY}' } },
+      files,
+    ] }))
+    writeFileSync(envFile, 'CONTEXT7_KEY="mcp-secret-value"\n')
+    const [id] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(serversFile, envFile))
+    const before = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!
+    expect(before.public.mcpTools).toBeUndefined()
+
+    await refreshMcpTools(join(directory, 'profiles.json'), [id])
+    expect(seenAuth).toBe('Bearer mcp-secret-value')
+    const after = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!
+    expect(after.public.digest).toBe(before.public.digest)
+    expect(after.public.mcpTools?.servers).toMatchObject([
+      {
+        name: 'context7', status: 'ok', server: { name: 'Context7', version: '4.7.3' },
+        tools: [
+          { name: 'query-docs', description: 'Query up-to-date docs.', params: ['libraryId', 'query', 'language'], required: ['libraryId', 'query'] },
+          { name: 'resolve-library-id', description: 'Resolve package name.', params: ['query'], required: ['query'] },
+        ],
+      },
+      { name: 'files', status: 'not-probed' },
+    ])
+    const savedRaw = readFileSync(mcpToolsPath(join(directory, 'profiles.json'), id), 'utf8')
+    expect(savedRaw).not.toContain('mcp-secret-value')
+    expect(savedRaw).not.toContain(`127.0.0.1:${port}`)
+    expect(JSON.stringify(after.public)).not.toContain('mcp-secret-value')
+
+    // A corrupt tool snapshot file never breaks profile loading.
+    writeFileSync(mcpToolsPath(join(directory, 'profiles.json'), id), '{not-json')
+    expect(loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!.public.mcpTools).toBeUndefined()
+    // Nor does an unreadable one.
+    rmSync(mcpToolsPath(join(directory, 'profiles.json'), id))
+    mkdirSync(mcpToolsPath(join(directory, 'profiles.json'), id))
+    expect(loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!.public.mcpTools).toBeUndefined()
+  } finally {
+    server.close()
+  }
+})
+
 test('repeating setup with another --mcp-env file rotates it, and long server lists keep a valid title', async () => {
   const { directory, servers, env } = await worker()
   const [id] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers, env))
@@ -112,6 +182,40 @@ test('repeating setup with another --mcp-env file rotates it, and long server li
   const [longId] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(long))
   const loaded = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === longId)!
   expect(loaded.public.title).toBe('Merge smoke: claude-code + MCP: 3 servers')
+})
+
+const bigTools = (tools: number): McpTools => ({ probedAt: '2026-12-02T00:00:00.000Z', servers: [{ name: 'docs', status: 'ok', toolsHash: 'a'.repeat(12), toolCount: tools,
+  tools: Array.from({ length: 100 }, (_, i) => ({ name: `tool-${i}`, description: 'd'.repeat(300), params: Array.from({ length: 20 }, (_, j) => `param_${j}`), required: [] })) }] })
+
+test('a worker\'s tool lists fit in one heartbeat together, keeping accurate counts', () => {
+  const profiles = Array.from({ length: 28 }, (_, i) => ({ id: `p${i}`, mcp: ['docs'], mcpTools: bigTools(140) }))
+  const fitted = fitMcpTools(profiles)
+  expect(mcpToolsBytes(fitted).tools).toBeLessThanOrEqual(MAX_MCP_TOOLS_TOTAL)
+  expect(fitted.every(p => p.mcpTools?.servers[0].toolCount === 140)).toBe(true)
+  // A large catalog leaves less room: previews give way before the catalog does.
+  const profile = (i: number): RunnerProfile => ({ id: `p${i}`, digest: 'a'.repeat(64), title: `Benchmark ${i}: claude-code / provider/model-with-a-long-name-${i} + MCP: docs`, benchmark: 'A benchmark with a descriptive name', agent: 'claude-code', model: `provider/model-with-a-long-name-${i}`, tasks: 50, attempts: 1, timeoutSeconds: 3600, setupCheck: false, taskSet: 'b'.repeat(64), vendor: 'vendor', maxAttempts: 3, runSettingsVersion: 1, mcp: ['docs'] })
+  // Each preview is within the per-profile limit; together with 810 profiles they are not.
+  const preview = bigTools(140); preview.servers[0].tools = preview.servers[0].tools!.slice(0, 80)
+  const catalog = Array.from({ length: 810 }, (_, i) => ({ ...profile(i), ...(i < 5 ? { mcpTools: preview } : {}) }))
+  const fittedCatalog = fitMcpTools(catalog)
+  expect(mcpToolsBytes(fittedCatalog).total).toBeLessThanOrEqual(Math.max(MAX_PROFILES_WITH_TOOLS, mcpToolsBytes(catalog.map(p => ({ ...p, mcpTools: undefined }))).total))
+  expect(() => validateProfiles(fittedCatalog)).not.toThrow()
+  expect(() => validateProfiles(catalog)).toThrow('too large')
+  // A small catalog is left alone.
+  const small = [{ id: 'one', mcp: ['docs'], mcpTools: bigTools(2) }]
+  expect(fitMcpTools(small)).toBe(small)
+})
+
+test('the backend and worker accept the same tool-list bounds', () => {
+  const profile = (mcpTools: McpTools): RunnerProfile => ({ id: 'p', digest: 'a'.repeat(64), title: 't', benchmark: 'b', agent: 'claude-code', model: 'm', tasks: 1, attempts: 1, timeoutSeconds: 60, setupCheck: false, mcp: ['docs'], mcpTools })
+  const tool = { name: 'search', description: 'Find docs', params: ['query'], required: ['query'] }
+  const tools = (t: object, extra: object = {}): McpTools => ({ probedAt: '2026-12-02T00:00:00.000Z', servers: [{ name: 'docs', status: 'ok', toolCount: 1, tools: [{ ...tool, ...t }], ...extra }] })
+  expect(() => validateProfiles([profile(tools({}))])).not.toThrow()
+  expect(() => validateProfiles([profile(tools({ params: Array.from({ length: 21 }, (_, i) => `p${i}`) }))])).toThrow('Invalid MCP tool list')
+  expect(() => validateProfiles([profile(tools({ description: 'x'.repeat(301) }))])).toThrow('Invalid MCP tool list')
+  expect(() => validateProfiles([profile(tools({ required: ['missing'] }))])).toThrow('Invalid MCP tool list')
+  expect(() => validateProfiles([profile(tools({}, { toolsHash: 'not-a-hash' }))])).toThrow('Invalid MCP tool list')
+  expect(() => validateProfiles([profile(tools({}, { toolCount: 0 }))])).toThrow('Invalid MCP tool list')
 })
 
 test('a cancellation during the run-start probe stops the run before Harbor starts', async () => {
