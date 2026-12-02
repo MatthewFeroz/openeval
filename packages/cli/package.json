@@ -1,6 +1,6 @@
 {
   "name": "@mattferoz/openeval",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Run Harbor evaluations on connected Linux workers and explore coding-agent results",
   "type": "module",
   "bin": { "openeval": "dist/cli.js", "heval": "dist/cli.js" },

@@ -3,8 +3,8 @@
 For the automated installation, see [one-command setup](setup-command.md).
 It installs Harbor and the worker runtime in Docker and opens a local pairing
 and provider form. This walkthrough prepares a worker by hand with a CLI built from this
-revision and Harbor 0.27.0. The published CLI 0.3.1 requires Harbor 0.24.0
-instead.
+revision and Harbor 0.27.0. The published CLI 0.4.0 uses the same Harbor
+version.
 
 This walkthrough takes you from a fresh Linux worker to a saved evaluation in
 OpenEval. The first saved report uses **Oracle**, Harbor’s reference solution,
@@ -170,12 +170,11 @@ uv tool install --python 3.12 'harbor==0.27.0'
 harbor --version
 ```
 
-Harbor must report `0.27.0` (`0.24.0` if you install the published CLI
-0.3.1). The runner checks that version explicitly.
+Harbor must report `0.27.0`. The runner checks that version explicitly.
 
 ## 5. Install the source-built OpenEval tarball
 
-Install the published CLI with `npm install -g @mattferoz/openeval@0.3.1`, or build from
+Install the published CLI with `npm install -g @mattferoz/openeval@0.4.0`, or build from
 a checkout of this repository and install the resulting artifact on the worker.
 You can build on another machine and copy the tarball to the worker.
 
@@ -184,12 +183,12 @@ git clone --branch main https://github.com/MatthewFeroz/openeval.git
 cd openeval
 bun install --frozen-lockfile
 bun run cli:pack
-npm install -g ./.scratch/mattferoz-openeval-0.3.1.tgz
+npm install -g ./.scratch/mattferoz-openeval-0.4.0.tgz
 openeval --version
 openeval --help
 ```
 
-Expect version `0.3.1`. The help must list `runner connect`, `runner start`,
+Expect version `0.4.0`. The help must list `runner connect`, `runner start`,
 `runner setup`, and `provider connect merge`.
 
 Installing a newer tarball the same way upgrades an older installation. Finish
@@ -466,7 +465,7 @@ run; interrupted evaluations are not automatically repeated.
 
 | Symptom | First check |
 | --- | --- |
-| `openeval` is missing or reports an older version | Install 0.3.1 under the same Node/user account; check `command -v openeval`. |
+| `openeval` is missing or reports an older version | Install 0.4.0 under the same Node/user account; check `command -v openeval`. |
 | Worker says **Needs setup** | Read its health message; check `harbor --version`, `docker info`, and `docker compose version`. |
 | Worker says **Offline** | Check Terminal A, worker power/network access, and `openeval runner status`. |
 | Provider catalog validation fails | Check the Gateway key and outbound network access; reconnect with `openeval provider connect merge`. |
