@@ -64,14 +64,17 @@ function sectionsFor(rows: TrialRow[]): Section[] {
   // When the harness varies it is the comparison and the model is the series.
   // When it does not, the model is the comparison and there is no series -
   // `color === x` is dropped by buildChart, so this needs no special case.
-  const x = manyAgents ? 'agent' : 'modelShort'
-  const color = manyAgents ? 'modelShort' : 'none'
+  // One harness and model run with different MCP setups differ only by stack.
+  // Any harness and model run with several setups is charted by stack, so setups are never pooled.
+  const variants = byStack(rows)
+  const x = variants ? 'stack' : manyAgents ? 'agent' : 'modelShort'
+  const color = !variants && manyAgents ? 'modelShort' : 'none'
 
   return [
     {
       id: 'pass-rate',
-      heading: manyAgents ? 'Pass rate by harness and model' : 'Tasks completed per model',
-      lede: manyAgents
+      heading: variants ? 'Tasks completed per stack' : manyAgents ? 'Pass rate by harness and model' : 'Tasks completed per model',
+      lede: manyAgents && !variants
         ? 'Color encodes the model and position the harness. Bars carry Wilson 95% intervals; with three trials per cell those are wide by design.'
         : 'The headline number, and the one to read most carefully: bars carry Wilson 95% intervals, and at one attempt per task those intervals are wide enough to overlap across most of the field. Ranking is fair game; declaring an adjacent pair different is not.',
       state: { recipe: 'bar', x, color, measure: 'passed', intervals: true, labels: true },
@@ -177,13 +180,26 @@ function summaryTiles(rows: TrialRow[]): string {
     </div>`
 }
 
-/** One row per model, keyed to the same categorical slot the charts use. */
+/** Which MCP server versions a stack ran against, and how often the agent called them. */
+function mcpLine(rows: TrialRow[]): string {
+  if (!rows.some((r) => r.mcp)) return ''
+  const servers = [...new Set(rows.flatMap((r) => (r.mcpServers ? [r.mcpServers] : [])))]
+  const counted = rows.every((r) => typeof r.mcpCalls === 'number')
+  const calls = counted ? rows.reduce((sum, r) => sum + (r.mcpCalls ?? 0), 0) : null
+  return `<small>${esc(servers.join('; ') || 'MCP server versions not recorded')} &middot; ${calls === null ? 'MCP calls not counted' : plural(calls, 'MCP call')}</small>`
+}
+
+/** Some harness and model ran with several stacks, such as MCP setups: compare stacks, not models. */
+const byStack = (rows: TrialRow[]) => new Set(rows.map((r) => r.stack)).size > new Set(rows.map((r) => `${r.agent}\u0000${r.modelShort}`)).size
+
+/** One row per model (or per stack when MCP setups vary), keyed to the same categorical slot the charts use. */
 function modelTiles(rows: TrialRow[]): string {
-  const models = [...new Set(rows.map((r) => r.modelShort))].sort()
+  const key = byStack(rows) ? 'stack' : 'modelShort'
+  const models = [...new Set(rows.map((r) => r[key]))].sort()
   const dark = THEMES.dark
   return models
     .map((m, i) => {
-      const ts = rows.filter((r) => r.modelShort === m)
+      const ts = rows.filter((r) => r[key] === m)
       const rate = ts.filter((r) => r.passed).length / ts.length
       const costs = nums(ts, 'costUsd')
       const cost = mean(costs)
@@ -192,6 +208,7 @@ function modelTiles(rows: TrialRow[]): string {
         <div class="stat-head"><span class="eyebrow"><i class="swatch" style="background:${dark.series[i % 4]}"></i>${esc(m)}</span><span class="pill ${rate >= 0.5 ? 'pass' : 'fail'}"><i></i>${plural(ts.length, 'trial')}</span></div>
         <strong>${pct(rate)}</strong>
         <small>${plural(ts.length, 'trial')} on ${esc(harnesses.join(', '))}${cost !== null ? ` &middot; ${formatValue(cost, 'costUsd')} mean${costs.length < ts.length ? ` (${ts.length - costs.length} unpriced)` : ''}` : ' &middot; cost not exposed'}</small>
+        ${mcpLine(ts)}
         <div class="bar"><i style="width:${rate * 100}%"></i></div>
       </div>`
     })
@@ -722,7 +739,7 @@ ${REPORT_CSS}
   <div class="stats">${summaryTiles(rows)}</div>
 
   <div class="block">
-    <div class="block-head"><div><span class="eyebrow">By model</span><h2>Pass rate per model</h2></div></div>
+    <div class="block-head"><div><span class="eyebrow">${byStack(rows) ? 'By stack' : 'By model'}</span><h2>${byStack(rows) ? 'Pass rate per stack' : 'Pass rate per model'}</h2></div></div>
     <div class="stats models">${modelTiles(rows)}</div>
   </div>
 

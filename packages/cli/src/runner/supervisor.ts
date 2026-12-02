@@ -8,9 +8,11 @@ import { readJson, writeJson } from './files'
 import { mergeEnvironment } from '../merge'
 import { sampleMonitoring } from './monitoring'
 import { bundledAdapters } from './bundled-adapters'
+import { readMcpEnv, validateMcpServers } from './profiles'
+import { describeSnapshots, probeMcpServers, type McpSnapshot } from './mcp-probe'
 
 const exec = promisify(execFile)
-export type Execution = { claimId: string; harbor: string; timeoutSeconds: number; envFile?: string; mergeConnection?: string }
+export type Execution = { claimId: string; harbor: string; timeoutSeconds: number; envFile?: string; mcpEnvFile?: string; mergeConnection?: string }
 export type Outcome = { status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; json?: string; message?: string }
 export function processKey(pid: number): string | null {
   try {
@@ -68,6 +70,15 @@ export async function recoverRun(directory: string) {
   await cleanupRun(directory)
 }
 
+/** Verified rows, labelled with the MCP snapshot taken when the run started. */
+function exportRows(directory: string) {
+  const raw = exportJob(join(directory, 'jobs/evaluation'), null, { verifiedOnly: true })
+  const path = join(directory, 'mcp-snapshot.json')
+  if (!existsSync(path)) return raw
+  const label = describeSnapshots(readJson<McpSnapshot[]>(path))
+  return { ...raw, rows: raw.rows.map(row => row.mcp ? { ...row, mcpServers: label } : row) }
+}
+
 export async function supervise(directory: string) {
   const input = readJson<Execution>(join(directory, 'execution.json'))
   // This marker is never removed: the same claim can never start twice, even after a crash.
@@ -83,6 +94,7 @@ export async function supervise(directory: string) {
   const log = openSync(join(directory, 'harbor.log'), 'a', 0o600)
   sampleMonitoring(directory)
   const monitorTimer = setInterval(() => sampleMonitoring(directory), 5000)
+  const deadline = Date.now() + input.timeoutSeconds * 1000
   try {
     // Do not inherit the daemon's cloud credential or unrelated host credentials.
     const env = Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'SSH_AUTH_SOCK'].flatMap(k => process.env[k] ? [[k, process.env[k]!]] : []))
@@ -90,6 +102,24 @@ export async function supervise(directory: string) {
       if (input.envFile) throw new Error('Merge runs must not override the saved connection with envFile.')
       const config = readJson<{ agents: { name: string }[] }>(join(directory, 'harbor.json'))
       Object.assign(env, mergeEnvironment(input.mergeConnection, config.agents[0].name))
+    }
+    // Harbor fills `${NAME}` in MCP headers from its environment. Pass only the
+    // variables this run's headers reference, read at launch.
+    const agent = readJson<{ agents?: { name: string; mcp_servers?: unknown }[] }>(join(directory, 'harbor.json')).agents?.[0]
+    const mcpVariables = agent?.mcp_servers === undefined ? [] : validateMcpServers(agent.mcp_servers, agent.name).variables
+    const mcpEnv = mcpVariables.length ? input.mcpEnvFile ? readMcpEnv(input.mcpEnvFile, mcpVariables) : undefined : {}
+    if (!mcpEnv) throw new Error('MCP headers need an MCP env file.')
+    // Never let an MCP token replace a provider or process setting (or receive one).
+    const envFileNames = input.envFile && existsSync(input.envFile) ? [...readFileSync(input.envFile, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)].map(match => match[1]) : []
+    const colliding = Object.keys(mcpEnv).filter(name => name in env || envFileNames.includes(name) || name === 'PYTHONPATH' || name === 'HARBOR_TELEMETRY')
+    if (colliding.length) throw new Error(`MCP header variables ${colliding.join(', ')} collide with the run environment. Rename them in the MCP servers file and env file, then run setup again.`)
+    Object.assign(env, mcpEnv)
+    // Record which MCP server versions and tool definitions this run evaluates.
+    // The probe counts against the approved time, and a cancellation during it is honoured.
+    if (Array.isArray(agent?.mcp_servers)) {
+      writeJson(join(directory, 'mcp-snapshot.json'), await probeMcpServers(agent.mcp_servers as never, mcpEnv))
+      if (existsSync(join(directory, 'cancel'))) { cancelled = true; outcome = { status: 'cancelled', message: 'Cancelled before Harbor started.' }; return }
+      if (Date.now() >= deadline) { timedOut = true; outcome = { status: 'failed', message: 'The approved evaluation time limit was reached before Harbor started.' }; return }
     }
     const args = ['run', '--config', join(directory, 'harbor.json')]
     if (input.envFile) args.push('--env-file', input.envFile)
@@ -105,7 +135,6 @@ export async function supervise(directory: string) {
     terminate = () => { cancelled = true; stop() }
     process.once('SIGTERM', terminate)
     process.once('SIGINT', terminate)
-    const deadline = Date.now() + input.timeoutSeconds * 1000
     timer = setInterval(() => {
       if (existsSync(join(directory, 'cancel'))) { cancelled = true; stop() }
       else if (Date.now() >= deadline) { timedOut = true; stop() }
@@ -116,7 +145,7 @@ export async function supervise(directory: string) {
     else if (timedOut) outcome = { status: 'failed', message: 'The approved evaluation time limit was reached. Inspect local logs.' }
     else {
       try {
-        const raw = exportJob(join(directory, 'jobs/evaluation'), null, { verifiedOnly: true })
+        const raw = exportRows(directory)
         const expected = readJson<{ n_attempts: number; tasks: unknown[] }>(join(directory, 'harbor.json'))
         const failed = code !== 0 || raw.rows.some(r => r.error) || raw.rows.length !== expected.tasks.length * expected.n_attempts
         const json = JSON.stringify(parseReport(JSON.stringify(raw)))
@@ -135,7 +164,7 @@ export async function supervise(directory: string) {
     // scores for unfinished tasks; export only complete verifier outcomes.
     if (!outcome.json) {
       try {
-        const raw = exportJob(join(directory, 'jobs/evaluation'), null, { verifiedOnly: true })
+        const raw = exportRows(directory)
         if (raw.rows.length) outcome.json = JSON.stringify(parseReport(JSON.stringify(raw)))
       } catch { /* Keep the terminal outcome even when no report can be exported. */ }
     }

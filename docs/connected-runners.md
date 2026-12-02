@@ -213,6 +213,69 @@ source checkout to install the full 100-task set. Both TBLite entries are previe
 benchmarks: their pinned content is installable, but a full OpenEval evaluation has
 not yet validated them.
 
+### MCP setups
+
+**Compare MCP setups** runs one harness and model on the same tasks with two
+different sets of MCP servers, for example none against Context7. Define the
+servers on the worker in a JSON file, in Harbor's MCP server format:
+
+```json
+{ "servers": [
+  { "name": "context7", "transport": "streamable-http", "url": "https://mcp.context7.com/mcp" },
+  { "name": "github", "transport": "streamable-http", "url": "https://api.githubcopilot.com/mcp/",
+    "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" } }
+] }
+```
+
+Then run setup once without `--mcp` for the baseline and once with it:
+
+```sh
+openeval runner setup --benchmark tblite-smoke --source ~/.heval/benchmarks/openthoughts-tblite \
+  --model YOUR_MODEL_ID --harnesses claude-code
+openeval runner setup --benchmark tblite-smoke --source ~/.heval/benchmarks/openthoughts-tblite \
+  --model YOUR_MODEL_ID --harnesses claude-code --mcp ~/mcp/servers.json --mcp-env ~/mcp/tokens.env
+```
+
+Each setup becomes its own approved profile. OpenEval shows only the server
+names; URLs, commands and tokens stay on the worker. Write credentials in
+headers as `${NAME}` and put their values in the `--mcp-env` file (`NAME=value`
+lines). The runner passes Harbor only the variables those headers reference,
+when a run starts. Setup refuses literal credentials in `Authorization`, key,
+token, secret, session or cookie headers: write the whole value as `${NAME}` or
+`Bearer ${NAME}`. It also refuses credentials or token-shaped values in a URL
+query string, server names containing `__`, and
+variable names the worker or a model provider already uses, such as
+`OPENAI_API_KEY` or `PATH`; prefer names like `MCP_GITHUB_TOKEN`. Run setup
+again with another `--mcp-env` file to rotate the tokens; the approval stays the
+same.
+
+- `stdio` servers run their `command` inside the task container, so the task
+  image must provide it (for example `npx` needs Node.js).
+- Remote servers need network access from the task container.
+- Claude Code and Codex support headers. OpenCode, Pi, Terminus 2 and Grok Build
+  support MCP servers without headers. Deep Agents does not support MCP.
+- When a run starts, the worker connects to each remote MCP server and records
+  what it reports: its own name and version, its tool names, and a hash of the
+  tool definitions (names, descriptions and input schemas) the agent sees, for
+  example `context7: Context7 4.7.3, 2 tools #efa09f9ae72e`. Hosted servers can
+  change between runs; a different version or hash means a different
+  treatment. `stdio` servers start inside the task container and are not probed.
+  Everything a server reports is filtered before it is saved: links, email
+  addresses, the configured header values and token-like strings are removed,
+  and a failed probe records a short local reason (such as `HTTP 401 for
+  initialize` or `timed out`), never the server's own message. The run's time
+  limit includes the probe, and a cancellation during it stops the run before
+  Harbor starts. Results label a setup with more than 100 characters of server
+  names as a count and short hash, such as `4 MCP servers #1a2b3c4d`. A legacy SSE
+  server may only direct requests to its own origin.
+- Each trial records how many calls the agent made to the configured MCP
+  servers, from Claude Code's and Codex's logs. Calls to servers a task provides
+  itself are not counted. Other harnesses show the count as not recorded. A setup that
+  made no calls was available but unused.
+- Harness and model comparisons use only profiles without MCP servers, so MCP
+  can't confound them. Results label each stack with its servers, such as
+  `claude-code / claude-sonnet-5 + context7`.
+
 ### Run deadlines
 
 `timeoutSeconds` is the deadline budget for all tasks at the profile's configured
