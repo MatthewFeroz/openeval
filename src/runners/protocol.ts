@@ -10,15 +10,27 @@ export type RunnerProfile = {
 }
 export type McpTool = { name: string; description: string; params: string[]; required: string[] }
 /** `toolCount` is how many tools the server listed; `tools` may hold fewer, or be omitted to save space. */
-export type McpServerTools = { name: string; status: 'ok' | 'error' | 'not-probed'; server?: { name: string; version: string }; toolsHash?: string; toolCount?: number; tools?: McpTool[]; error?: string }
+export type McpServerTools = { name: string; status: 'ok' | 'error' | 'not-probed'; server?: { name: string; version: string }; toolsHash?: string; toolCount?: number; toolsIncomplete?: boolean; tools?: McpTool[]; error?: string }
 export type McpTools = { probedAt: string; servers: McpServerTools[] }
 export const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/
 export const MAX_MCP_SERVERS = 8
 export const MAX_MCP_TOOLS = 100
 /** Largest tool list for one profile, as JSON characters. */
 export const MAX_MCP_TOOLS_JSON = 48_000
-/** All of a worker's tool lists together, well inside Convex's 1 MiB runner document. */
+/** All of a worker's tool lists together, in UTF-8 bytes. */
 export const MAX_MCP_TOOLS_TOTAL = 200_000
+/**
+ * A catalog that carries tool lists stays under this many UTF-8 bytes in all,
+ * leaving room in Convex's 1 MiB runner document for the rest of the worker.
+ * Tool lists are optional, so they are what gives way.
+ */
+export const MAX_PROFILES_WITH_TOOLS = 600_000
+export const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+/** Bytes the optional tool lists add to a catalog, and the catalog's total. */
+export function mcpToolsBytes(profiles: { mcpTools?: McpTools }[]) {
+  const total = jsonBytes(profiles)
+  return { total, tools: total - jsonBytes(profiles.map(p => { const copy = { ...p }; delete copy.mcpTools; return copy })) }
+}
 const mcpText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && ![...value].some(c => c.charCodeAt(0) < 32)
 /** The worker and the backend accept the same tool-list shape and bounds. */
 export function validMcpTools(tools: McpTools, names: string[]): boolean {
@@ -28,6 +40,7 @@ export function validMcpTools(tools: McpTools, names: string[]): boolean {
     && (s.server === undefined || (mcpText(s.server.name, 64) && mcpText(s.server.version, 64)))
     && (s.toolsHash === undefined || (typeof s.toolsHash === 'string' && /^[a-f0-9]{12}$/.test(s.toolsHash)))
     && (s.toolCount === undefined || (Number.isSafeInteger(s.toolCount) && s.toolCount >= (s.tools?.length ?? 0) && s.toolCount <= 1_000_000))
+    && (s.toolsIncomplete === undefined || typeof s.toolsIncomplete === 'boolean')
     && (s.error === undefined || mcpText(s.error, 160))
     && (s.tools === undefined || (Array.isArray(s.tools) && s.tools.length <= MAX_MCP_TOOLS && s.tools.every(t => !!t && mcpText(t.name, 128) && !!t.name && mcpText(t.description, 300)
       && Array.isArray(t.params) && t.params.length <= 20 && t.params.every(param => mcpText(param, 64) && !!param)
@@ -79,7 +92,10 @@ export function validateProfiles(profiles: RunnerProfile[]) {
     if (![p.tasks, p.attempts, p.timeoutSeconds].every(Number.isSafeInteger) || p.tasks < 1 || p.attempts < 1 || !Number.isSafeInteger(p.tasks * p.attempts) || p.timeoutSeconds < 30) throw new Error('Profiles require positive safe integer task and attempt counts and a time limit of at least 30 seconds.')
     runTimeoutSeconds(p, p.maxAttempts ?? p.attempts)
   }
-  if (JSON.stringify(profiles.map(p => p.mcpTools ?? 0)).length > MAX_MCP_TOOLS_TOTAL) throw new Error('MCP tool lists are too large.')
+  if (profiles.some(p => p.mcpTools !== undefined)) {
+    const size = mcpToolsBytes(profiles)
+    if (size.tools > MAX_MCP_TOOLS_TOTAL || size.total > MAX_PROFILES_WITH_TOOLS) throw new Error('MCP tool lists are too large for this catalog.')
+  }
   return profiles
 }
 

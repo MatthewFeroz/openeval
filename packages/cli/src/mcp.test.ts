@@ -8,7 +8,7 @@ import { fitMcpTools, loadProfiles, mcpToolsPath, readMcpSetup, refreshMcpTools,
 import { readJson, writeJson } from './runner/files'
 import { supervise, type Outcome } from './runner/supervisor'
 import type { Catalog } from '../../../harbor/gateway/catalog'
-import { MAX_MCP_TOOLS_TOTAL, validateProfiles, type McpTools, type RunnerProfile } from '../../../src/runners/protocol'
+import { MAX_MCP_TOOLS_TOTAL, MAX_PROFILES_WITH_TOOLS, mcpToolsBytes, validateProfiles, type McpTools, type RunnerProfile } from '../../../src/runners/protocol'
 
 const directories: string[] = []
 function state() { const path = mkdtempSync(join(tmpdir(), 'openeval-mcp-')); directories.push(path); return path }
@@ -190,8 +190,17 @@ const bigTools = (tools: number): McpTools => ({ probedAt: '2026-12-02T00:00:00.
 test('a worker\'s tool lists fit in one heartbeat together, keeping accurate counts', () => {
   const profiles = Array.from({ length: 28 }, (_, i) => ({ id: `p${i}`, mcp: ['docs'], mcpTools: bigTools(140) }))
   const fitted = fitMcpTools(profiles)
-  expect(JSON.stringify(fitted.map(p => p.mcpTools ?? 0)).length).toBeLessThanOrEqual(MAX_MCP_TOOLS_TOTAL)
+  expect(mcpToolsBytes(fitted).tools).toBeLessThanOrEqual(MAX_MCP_TOOLS_TOTAL)
   expect(fitted.every(p => p.mcpTools?.servers[0].toolCount === 140)).toBe(true)
+  // A large catalog leaves less room: previews give way before the catalog does.
+  const profile = (i: number): RunnerProfile => ({ id: `p${i}`, digest: 'a'.repeat(64), title: `Benchmark ${i}: claude-code / provider/model-with-a-long-name-${i} + MCP: docs`, benchmark: 'A benchmark with a descriptive name', agent: 'claude-code', model: `provider/model-with-a-long-name-${i}`, tasks: 50, attempts: 1, timeoutSeconds: 3600, setupCheck: false, taskSet: 'b'.repeat(64), vendor: 'vendor', maxAttempts: 3, runSettingsVersion: 1, mcp: ['docs'] })
+  // Each preview is within the per-profile limit; together with 810 profiles they are not.
+  const preview = bigTools(140); preview.servers[0].tools = preview.servers[0].tools!.slice(0, 80)
+  const catalog = Array.from({ length: 810 }, (_, i) => ({ ...profile(i), ...(i < 5 ? { mcpTools: preview } : {}) }))
+  const fittedCatalog = fitMcpTools(catalog)
+  expect(mcpToolsBytes(fittedCatalog).total).toBeLessThanOrEqual(Math.max(MAX_PROFILES_WITH_TOOLS, mcpToolsBytes(catalog.map(p => ({ ...p, mcpTools: undefined }))).total))
+  expect(() => validateProfiles(fittedCatalog)).not.toThrow()
+  expect(() => validateProfiles(catalog)).toThrow('too large')
   // A small catalog is left alone.
   const small = [{ id: 'one', mcp: ['docs'], mcpTools: bigTools(2) }]
   expect(fitMcpTools(small)).toBe(small)

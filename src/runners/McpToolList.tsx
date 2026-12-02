@@ -36,7 +36,8 @@ function ServerCard({ name, entry }: { name: string; entry?: McpServerTools }) {
   const tools = entry.tools ?? []
   // The worker may shorten or omit details to keep its updates small; the count is still the server's.
   const total = entry.toolCount ?? tools.length
-  const meta = `${entry.name} · ${total} ${total === 1 ? 'tool' : 'tools'}${entry.toolsHash ? ` · #${entry.toolsHash}` : ''}`
+  const more = entry.toolsIncomplete ? '+' : ''
+  const meta = `${entry.name} · ${total}${more} ${total === 1 && !more ? 'tool' : 'tools'}${entry.toolsHash ? ` · #${entry.toolsHash}` : ''}`
   return <div className="mcp-server">
     <div className="mcp-server-head"><strong>{serverHeading(entry)}</strong><span>{meta}</span></div>
     {tools.map((tool, index) => <div className="mcp-tool" key={`${tool.name}:${index}`}>
@@ -44,8 +45,8 @@ function ServerCard({ name, entry }: { name: string; entry?: McpServerTools }) {
       {tool.description && <p>{tool.description}</p>}
       {tool.params.length > 0 && <small>{tool.params.map(param => tool.required.includes(param) ? param : `${param}?`).join(', ')}</small>}
     </div>)}
-    {total === 0 ? <p className="mcp-server-note">This server reported no tools.</p>
-      : tools.length < total && <p className="mcp-server-note">{tools.length ? `Showing ${tools.length} of ${total} tools.` : 'Tool details were left out to keep the worker update small.'} The full list is on the worker.</p>}
+    {total === 0 && !more ? <p className="mcp-server-note">This server reported no tools.</p>
+      : (tools.length < total || more) && <p className="mcp-server-note">{!tools.length ? 'Tool details were left out to keep the worker update small.' : `Showing ${tools.length} of ${total}${more} tools.`}{more ? ' The server lists more tools than the worker reads.' : ' The full list is on the worker.'}</p>}
   </div>
 }
 

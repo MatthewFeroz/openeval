@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, cpSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { validateProfiles, validMcpTools, executionTimeoutSeconds, MAX_MCP_SERVERS, MAX_MCP_TOOLS, MAX_MCP_TOOLS_JSON, MAX_MCP_TOOLS_TOTAL, MCP_SERVER_NAME, type McpTools, type RunSettings, type RunnerProfile } from '../../../../src/runners/protocol'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { validateProfiles, validMcpTools, executionTimeoutSeconds, MAX_MCP_SERVERS, MAX_MCP_TOOLS, MAX_MCP_TOOLS_JSON, MAX_MCP_TOOLS_TOTAL, MAX_PROFILES_WITH_TOOLS, MCP_SERVER_NAME, mcpToolsBytes, type McpTools, type RunSettings, type RunnerProfile } from '../../../../src/runners/protocol'
 import { BENCHMARKS, type Benchmark } from '../../../../src/runners/benchmarks'
 import { fingerprintDirectory, hashDirectory, randomSecret, readJson, sha256, writeJson, type TaskExecutionMetadata, type TaskFingerprint } from './files'
 import { mergeAgent, mergePath, mergeStatus, selectMergeHarnesses } from '../merge'
@@ -97,6 +97,7 @@ function readMcpTools(path: string, configuredNames: string[], servers: unknown)
         ...(s.server ? { server: { name: s.server.name, version: s.server.version } } : {}),
         ...(s.toolsHash !== undefined ? { toolsHash: s.toolsHash } : {}),
         ...(s.status === 'ok' ? { toolCount: s.toolCount ?? s.tools?.length ?? 0 } : {}),
+        ...(s.toolsIncomplete ? { toolsIncomplete: true } : {}),
         ...(Array.isArray(s.details) ? { tools: s.details.slice(0, MAX_MCP_TOOLS).map(t => ({ name: t?.name, description: t?.description, params: t?.params, required: t?.required })) } : {}),
         ...(s.error !== undefined ? { error: s.error } : {}),
       }))
@@ -112,18 +113,19 @@ const withoutTools = (tools: McpTools): McpTools => ({ ...tools, servers: tools.
 
 /**
  * Every profile's tool list travels in each worker heartbeat, in one Convex
- * document. Fit them together: shorten descriptions, then keep only names and
- * counts, and drop lists only as a last resort. Counts stay accurate.
+ * document with the whole catalog. Fit them into the bytes the catalog leaves:
+ * shorten descriptions, then keep only names and counts, and drop lists only as
+ * a last resort. Counts stay accurate.
  */
 export function fitMcpTools<T extends Pick<RunnerProfile, 'mcpTools'>>(profiles: T[]): T[] {
-  const size = (list: T[]) => JSON.stringify(list.map(p => p.mcpTools ?? 0)).length
-  const steps = [(t: McpTools) => shrink(t, 80, 25), withoutTools]
-  let fitted = profiles
-  for (const step of steps) {
-    if (size(fitted) <= MAX_MCP_TOOLS_TOTAL) return fitted
-    fitted = fitted.map(p => p.mcpTools ? { ...p, mcpTools: step(p.mcpTools) } : p)
+  const fits = (list: T[]) => { const size = mcpToolsBytes(list); return size.tools <= MAX_MCP_TOOLS_TOTAL && size.total <= MAX_PROFILES_WITH_TOOLS }
+  if (!profiles.some(p => p.mcpTools) || fits(profiles)) return profiles
+  for (const step of [(t: McpTools) => shrink(t, 80, 25), withoutTools]) {
+    const fitted = profiles.map(p => p.mcpTools ? { ...p, mcpTools: step(p.mcpTools) } : p)
+    if (fits(fitted)) return fitted
+    profiles = fitted
   }
-  return size(fitted) <= MAX_MCP_TOOLS_TOTAL ? fitted : fitted.map(p => { const copy = { ...p }; delete copy.mcpTools; return copy })
+  return profiles.map(p => { const copy = { ...p }; delete copy.mcpTools; return copy })
 }
 
 /**
@@ -138,6 +140,8 @@ export async function refreshMcpTools(file: string, profileIds?: string[]) {
     if ((profileIds && !profileIds.includes(d.id)) || !PROFILE_ID.test(d.id)) continue
     try {
       const config = resolve(dirname(file), d.config)
+      // Never write a cache over a config someone placed inside the cache directory.
+      if (resolve(config).startsWith(resolve(dirname(mcpToolsPath(file, d.id))) + sep)) continue
       const agent = (readJson<JsonObject>(config).agents as JsonObject[] | undefined)?.[0]
       if (!agent || agent.mcp_servers === undefined) continue
       const { variables } = validateMcpServers(agent.mcp_servers, String(agent.name))
