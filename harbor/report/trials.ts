@@ -6,6 +6,7 @@
  * version observed inside the sandbox). Does not depend on server/.
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -50,6 +51,14 @@ function findReward(node: unknown): number | null {
  * not counted. Claude Code's stream log names MCP tools `mcp__<server>__<tool>`;
  * Codex's JSON log records each call as an `mcp_tool_call` item with its server.
  */
+/**
+ * Claude Code names MCP tools `mcp__<server>__<tool>`. Setup refuses `__` in
+ * configured server names, so a name that continues with `__` after a
+ * configured server (such as a task's `docs__archive`) belongs to another server.
+ */
+function claudeServer(name: string, servers: string[]): boolean {
+  return servers.some(server => name.startsWith(`mcp__${server}__`) && !name.slice(`mcp__${server}__`.length).includes('__'))
+}
 function mcpCalls(dir: string, agent: string, servers: string[]): number | null {
   const log = join(dir, 'agent', agent === 'claude-code' ? 'claude-code.txt' : agent === 'codex' ? 'codex.txt' : '')
   if (!['claude-code', 'codex'].includes(agent) || !existsSync(log)) return null
@@ -65,7 +74,7 @@ function mcpCalls(dir: string, agent: string, servers: string[]): number | null 
     }
     const content = event.type === 'assistant' ? ((event.message as Json | undefined)?.content) : null
     if (!Array.isArray(content)) continue
-    for (const block of content as Json[]) if (block?.type === 'tool_use' && servers.some(server => String(block.name).startsWith(`mcp__${server}__`))) ids.add(String(block.id ?? ids.size))
+    for (const block of content as Json[]) if (block?.type === 'tool_use' && claudeServer(String(block.name), servers)) ids.add(String(block.id ?? ids.size))
   }
   return ids.size
 }
@@ -108,7 +117,9 @@ export function readTrial(dir: string, catalog?: Catalog | null, opts: ReadOptio
   const modelShort = model.includes('/') ? model.split('/').slice(1).join('/') : model
   // Agent-level MCP servers are the treatment an MCP comparison varies.
   const mcpNames = Array.isArray(agentCfg.mcp_servers) ? agentCfg.mcp_servers.flatMap(server => str((server as Json | null)?.name) ?? []).sort() : []
-  const mcp = mcpNames.length ? mcpNames.join(', ') : null
+  // Report labels are short: a long server list becomes a count plus a stable short hash.
+  const listed = mcpNames.join(', ')
+  const mcp = !mcpNames.length ? null : listed.length <= 100 ? listed : `${mcpNames.length} MCP servers #${createHash('sha256').update(listed).digest('hex').slice(0, 8)}`
   const usage = (res.agent_result ?? {}) as Json
   const exc = res.exception_info as Json | null
 

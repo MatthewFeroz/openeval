@@ -5,6 +5,7 @@ import { BENCHMARKS, type Benchmark } from '../../../../src/runners/benchmarks'
 import { fingerprintDirectory, hashDirectory, randomSecret, readJson, sha256, writeJson, type TaskExecutionMetadata, type TaskFingerprint } from './files'
 import { mergeAgent, mergePath, mergeStatus, selectMergeHarnesses } from '../merge'
 import { bundledAdapters } from './bundled-adapters'
+import { looksLikeToken } from './mcp-probe'
 
 type JsonObject = Record<string, unknown>
 type Descriptor = { id: string; title: string; benchmark: string; config: string; timeoutSeconds: number; envFile?: string; mcpEnvFile?: string; maxAttempts?: number; provider?: 'merge' }
@@ -37,6 +38,8 @@ export function validateMcpServers(value: unknown, harness: string): { names: st
     const server = object(item)
     for (const key of Object.keys(server)) if (!['name', 'transport', 'url', 'command', 'args', 'headers'].includes(key)) throw new Error(`Unsupported MCP server field: ${key}`)
     if (typeof server.name !== 'string' || !MCP_SERVER_NAME.test(server.name)) throw new Error('Name each MCP server with up to 64 letters, numbers, hyphens or underscores.')
+    // Claude Code names MCP tools mcp__<server>__<tool>; a `__` in the server name makes calls ambiguous.
+    if (server.name.includes('__')) throw new Error(`MCP server ${server.name}: use a name without "__".`)
     names.push(server.name)
     const transport = server.transport === undefined ? 'sse' : server.transport === 'http' ? 'streamable-http' : server.transport
     if (transport === 'stdio') {
@@ -49,7 +52,7 @@ export function validateMcpServers(value: unknown, harness: string): { names: st
       try { url = new URL(String(server.url)) } catch { throw new Error(`MCP server ${server.name}: give an http or https url.`) }
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(`MCP server ${server.name}: give an http or https url without credentials.`)
       // Profiles and harbor.json keep the url in plain text, so credentials belong in headers.
-      if ([...url.searchParams.keys()].some(key => SENSITIVE_NAME.test(key))) throw new Error(`MCP server ${server.name}: move credentials out of the url query into a header that references \${NAME}.`)
+      if ([...url.searchParams].some(([key, value]) => SENSITIVE_NAME.test(key) || /^(code|sig|signature|jwt|pat)$/i.test(key) || looksLikeToken(value))) throw new Error(`MCP server ${server.name}: move credentials out of the url query into a header that references \${NAME}.`)
       if (server.headers !== undefined) {
         const headers = object(server.headers)
         if (Object.keys(headers).length && !MCP_HEADER_HARNESSES.includes(harness)) throw new Error(`MCP headers need ${MCP_HEADER_HARNESSES.join(' or ')}; Harbor does not forward them for ${harness}.`)

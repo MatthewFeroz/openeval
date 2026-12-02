@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { connectMerge } from './merge'
@@ -82,6 +82,9 @@ test('MCP servers are checked before they reach Harbor', async () => {
   expect(() => validateMcpServers([], 'codex')).toThrow('1 to 8')
   // Credentials stay out of plain-text profile files and away from provider variables.
   expect(() => validateMcpServers([{ ...context7, url: 'https://x.test/mcp?api_key=abc' }], 'codex')).toThrow('out of the url query')
+  expect(() => validateMcpServers([{ ...context7, url: 'https://x.test/mcp?code=9fK2pQ7xLm4Rt8Vz1Nc6Bw3Ys' }], 'codex')).toThrow('out of the url query')
+  expect(() => validateMcpServers([{ ...context7, url: 'https://x.test/mcp?ref=9fK2pQ7xLm4Rt8Vz1Nc6Bw3Ys' }], 'codex')).toThrow('out of the url query')
+  expect(() => validateMcpServers([{ ...files, name: 'docs__archive' }], 'codex')).toThrow('without "__"')
   expect(validateMcpServers([{ ...context7, url: 'https://x.test/mcp?region=eu' }], 'codex').names).toEqual(['context7'])
   expect(() => validateMcpServers([{ ...context7, headers: { Authorization: 'Bearer sk-live-${SUFFIX}' } }], 'codex')).toThrow('whole Authorization credential')
   expect(() => validateMcpServers([{ ...context7, headers: { 'X-Api-Key': 'abc${KEY}' } }], 'codex')).toThrow('whole X-Api-Key credential')
@@ -109,4 +112,51 @@ test('repeating setup with another --mcp-env file rotates it, and long server li
   const [longId] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(long))
   const loaded = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === longId)!
   expect(loaded.public.title).toBe('Merge smoke: claude-code + MCP: 3 servers')
+})
+
+test('a cancellation during the run-start probe stops the run before Harbor starts', async () => {
+  const run = state()
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async request => {
+    const message = await request.json() as { id?: number; method: string }
+    if (message.method === 'initialize') writeFileSync(join(run, 'cancel'), '')
+    return message.id === undefined ? new Response(null, { status: 202 }) : Response.json({ jsonrpc: '2.0', id: message.id, result: message.method === 'initialize' ? { serverInfo: { name: 'Docs', version: '1' } } : { tools: [] } })
+  } })
+  try {
+    const { directory, servers, env } = await worker()
+    writeFileSync(servers, JSON.stringify({ servers: [{ ...context7, url: `http://127.0.0.1:${server.port}/mcp` }] }))
+    const [id] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers, env))
+    const profile = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!
+    const fake = join(directory, 'fake-harbor')
+    writeFileSync(fake, `#!/bin/sh\ntouch "${join(run, 'harbor-ran')}"\n`, { mode: 0o700 })
+    snapshotProfile(profile, run)
+    writeJson(join(run, 'execution.json'), { claimId: 'test', harbor: fake, timeoutSeconds: 10, mcpEnvFile: profile.mcpEnvFile, mergeConnection: profile.mergeConnection })
+    await supervise(run)
+    expect(readJson<Outcome>(join(run, 'outcome.json')).status).toBe('cancelled')
+    expect(existsSync(join(run, 'harbor-ran'))).toBe(false)
+  } finally { server.stop(true) }
+})
+
+test('long MCP server lists keep a valid, distinct stack label in results', async () => {
+  const { directory } = await worker()
+  const long = join(directory, 'long.json')
+  writeFileSync(long, JSON.stringify({ servers: ['a', 'b', 'c', 'd'].map(letter => ({ name: letter.repeat(64), transport: 'stdio', command: 'npx' })) }))
+  const [id] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(long))
+  const profile = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === id)!
+  const fake = join(directory, 'fake-harbor')
+  writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('node:fs');
+const agent = JSON.parse(fs.readFileSync('harbor.json')).agents[0];
+fs.mkdirSync('jobs/evaluation/trial', {recursive:true});
+fs.writeFileSync('jobs/evaluation/trial/config.json', JSON.stringify({agent}));
+fs.writeFileSync('jobs/evaluation/trial/result.json', JSON.stringify({finished_at:new Date().toISOString(),task_name:'heval-setup', verifier_result:{rewards:{reward:1}}, agent_info:{name:agent.name, version:'test'}}));
+`, { mode: 0o700 })
+  const run = state()
+  snapshotProfile(profile, run)
+  writeJson(join(run, 'execution.json'), { claimId: 'test', harbor: fake, timeoutSeconds: 10, mergeConnection: profile.mergeConnection })
+  await supervise(run)
+  const outcome = readJson<Outcome>(join(run, 'outcome.json'))
+  expect(outcome.status).toBe('completed')
+  const [row] = JSON.parse(outcome.json!).rows
+  expect(row.mcp).toMatch(/^4 MCP servers #[a-f0-9]{8}$/)
+  expect(row.stack).toBe(`claude-code / test-model + ${row.mcp}`)
 })
