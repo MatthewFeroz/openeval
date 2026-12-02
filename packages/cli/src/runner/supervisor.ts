@@ -94,6 +94,7 @@ export async function supervise(directory: string) {
   const log = openSync(join(directory, 'harbor.log'), 'a', 0o600)
   sampleMonitoring(directory)
   const monitorTimer = setInterval(() => sampleMonitoring(directory), 5000)
+  const deadline = Date.now() + input.timeoutSeconds * 1000
   try {
     // Do not inherit the daemon's cloud credential or unrelated host credentials.
     const env = Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'SSH_AUTH_SOCK'].flatMap(k => process.env[k] ? [[k, process.env[k]!]] : []))
@@ -114,7 +115,12 @@ export async function supervise(directory: string) {
     if (colliding.length) throw new Error(`MCP header variables ${colliding.join(', ')} collide with the run environment. Rename them in the MCP servers file and env file, then run setup again.`)
     Object.assign(env, mcpEnv)
     // Record which MCP server versions and tool definitions this run evaluates.
-    if (Array.isArray(agent?.mcp_servers)) writeJson(join(directory, 'mcp-snapshot.json'), await probeMcpServers(agent.mcp_servers as never, mcpEnv))
+    // The probe counts against the approved time, and a cancellation during it is honoured.
+    if (Array.isArray(agent?.mcp_servers)) {
+      writeJson(join(directory, 'mcp-snapshot.json'), await probeMcpServers(agent.mcp_servers as never, mcpEnv))
+      if (existsSync(join(directory, 'cancel'))) { cancelled = true; outcome = { status: 'cancelled', message: 'Cancelled before Harbor started.' }; return }
+      if (Date.now() >= deadline) { timedOut = true; outcome = { status: 'failed', message: 'The approved evaluation time limit was reached before Harbor started.' }; return }
+    }
     const args = ['run', '--config', join(directory, 'harbor.json')]
     if (input.envFile) args.push('--env-file', input.envFile)
     child = spawn(input.harbor, args, { cwd: directory, env: { ...env, PYTHONPATH: bundledAdapters(), HARBOR_TELEMETRY: '0' }, detached: true, stdio: ['ignore', log, log] })
@@ -129,7 +135,6 @@ export async function supervise(directory: string) {
     terminate = () => { cancelled = true; stop() }
     process.once('SIGTERM', terminate)
     process.once('SIGINT', terminate)
-    const deadline = Date.now() + input.timeoutSeconds * 1000
     timer = setInterval(() => {
       if (existsSync(join(directory, 'cancel'))) { cancelled = true; stop() }
       else if (Date.now() >= deadline) { timedOut = true; stop() }

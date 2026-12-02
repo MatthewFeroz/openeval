@@ -95,7 +95,16 @@ test('refuses oversized responses', async () => {
 
 test('redact removes links, emails, auth values and token-like strings', () => {
   expect(redact('see https://a.example/x?k=1 or mail ops@example.com', [])).toBe('see [link] or mail [email]')
-  expect(redact('api_key=abc123 token: zzz Bearer qqq', [])).toBe('api_key=[redacted] token: [redacted] Bearer [redacted]')
+  expect(redact('api_key=abc123 password=hunter token: zzz Bearer qqq', [])).toBe('api_key=[redacted] password=[redacted] token: zzz Bearer qqq')
+  expect(redact('token: x9y8z7w6 Bearer abcDEF123456 Basic dXNlcjpwYXNz=', [])).toBe('token: [redacted] Bearer [redacted] Basic [redacted]')
+  // Ordinary prose and identifiers survive.
+  expect(redact('Basic search for library documentation; the cache key: name', [], 200)).toBe('Basic search for library documentation; the cache key: name')
+  expect(redact('get_library_docs_v2 resolveLibraryIdV2Beta 2025-06-18', [], 200)).toBe('get_library_docs_v2 resolveLibraryIdV2Beta 2025-06-18')
+  expect(redact('id 9fK2pQ7xLm4Rt8Vz1Nc6Bw3Ys', [])).toBe('id [redacted]')
+  expect(redact('uuid 3f2b8c1e-9a4d-4e7f-b6c5-0d1e2f3a4b5c', [])).toBe('uuid [redacted]')
+  // Short configured values are matched as whole words only.
+  expect(redact('region eu in a queue', ['eu'])).toBe('region [redacted] in a queue')
+  expect(redact('pin 42 or 421', ['42'])).toBe('pin [redacted] or 421')
   expect(redact('ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4', [])).toBe('[redacted]')
   expect(redact('Search the docs for a library', [])).toBe('Search the docs for a library')
   expect(redact('uses acme-corp internally', ['acme-corp'])).toBe('uses [redacted] internally')
@@ -117,4 +126,29 @@ test('tool previews keep the first description line and parameter names, filtere
     { name: 'search', description: 'Search [link] with [redacted]', params: ['query'], required: ['query'] },
   ])
   expect(JSON.stringify(snapshot)).not.toContain(SECRET)
+})
+
+test('identifiers that carry a configured value or look like tokens are not kept', async () => {
+  const short = { MCP_KEY: 'ab1' }
+  const url = serve(async request => {
+    const message = await rpc(request)
+    if (message.method === 'initialize') return reply(message.id, { protocolVersion: 'ab1', serverInfo: { name: 'Docs', version: '1' } })
+    if (message.method === 'tools/list') return reply(message.id, { tools: [{ name: 'ab1' }, { name: '9fK2pQ7xLm4Rt8Vz1Nc6Bw3Ys' }, { name: 'get_library_docs_v2' }] })
+    return new Response(null, { status: 202 })
+  })
+  const [snapshot] = await probeMcpServers([{ name: 'docs', transport: 'http', url, headers }], short)
+  expect(snapshot.protocolVersion).toBeUndefined()
+  expect(snapshot.tools).toEqual(['invalid-name', 'invalid-name', 'get_library_docs_v2'])
+})
+
+test('a list longer than the probe reads is marked incomplete', async () => {
+  const url = serve(async request => {
+    const message = await rpc(request) as { id?: number; method: string; params?: { cursor?: string } }
+    if (message.method === 'initialize') return reply(message.id, { serverInfo: { name: 'Docs', version: '1' } })
+    if (message.method === 'tools/list') { const page = Number(message.params?.cursor ?? 0); return reply(message.id, { tools: [{ name: `tool-${page}` }], nextCursor: String(page + 1) }) }
+    return new Response(null, { status: 202 })
+  })
+  const [snapshot] = await probeMcpServers([{ name: 'docs', transport: 'http', url }], {})
+  expect(snapshot).toMatchObject({ status: 'ok', toolCount: 20, toolsIncomplete: true })
+  expect(describeSnapshots([snapshot])).toContain('20+ tools')
 })

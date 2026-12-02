@@ -244,7 +244,8 @@ headers as `${NAME}` and put their values in the `--mcp-env` file (`NAME=value`
 lines). The runner passes Harbor only the variables those headers reference,
 when a run starts. Setup refuses literal credentials in `Authorization`, key,
 token, secret, session or cookie headers: write the whole value as `${NAME}` or
-`Bearer ${NAME}`. It also refuses credentials in a URL query string, and
+`Bearer ${NAME}`. It also refuses credentials or token-shaped values in a URL
+query string, server names containing `__`, and
 variable names the worker or a model provider already uses, such as
 `OPENAI_API_KEY` or `PATH`; prefer names like `MCP_GITHUB_TOKEN`. Run setup
 again with another `--mcp-env` file to rotate the tokens; the approval stays the
@@ -264,7 +265,10 @@ same.
   Everything a server reports is filtered before it is saved: links, email
   addresses, the configured header values and token-like strings are removed,
   and a failed probe records a short local reason (such as `HTTP 401 for
-  initialize` or `timed out`), never the server's own message. A legacy SSE
+  initialize` or `timed out`), never the server's own message. The run's time
+  limit includes the probe, and a cancellation during it stops the run before
+  Harbor starts. Results label a setup with more than 100 characters of server
+  names as a count and short hash, such as `4 MCP servers #1a2b3c4d`. A legacy SSE
   server may only direct requests to its own origin.
 - The tool preview is probed at `runner setup --mcp` and again whenever the
   worker starts, and cached in `mcp-tools/` beside `profiles.json`. It is

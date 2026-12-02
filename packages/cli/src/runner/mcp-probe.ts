@@ -20,6 +20,8 @@ export type McpSnapshot = {
   tools?: string[]
   /** How many tools the server listed; `tools` keeps at most 200 names. */
   toolCount?: number
+  /** The server offered more pages of tools than the probe reads (20). */
+  toolsIncomplete?: true
   /** First 12 hex characters of SHA-256 over the sorted tool definitions. */
   toolsHash?: string
   /** What the agent is told about each tool: first line of its description and its parameter names. */
@@ -43,21 +45,61 @@ class ProbeError extends Error {}
 
 const printable = (value: unknown, max: number) => typeof value === 'string' ? [...value].map(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? ' ' : c).join('').replace(/\s+/g, ' ').trim().slice(0, max) : ''
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const TOKEN_PREFIX = /^(?:(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|xox[abposr]-[\w-]{8,}|glpat-[\w-]{12,}|AKIA[A-Z0-9]{12,}|AIza[\w-]{20,}|ya29\.[\w.-]{8,}|eyJ[\w-]{8,}\.[\w-]{4,}.*)$/
+
+/**
+ * Whether a string is shaped like a key or token rather than a word or setting:
+ * a known credential prefix, a long hex string, or a long run of letters and
+ * digits that switches between upper case, lower case and digits as often as
+ * random text does. Identifiers such as `get_library_docs_v2` or
+ * `resolveLibraryIdV2Beta` are not.
+ */
+export function looksLikeToken(value: string): boolean {
+  if (value.length < 8) return false
+  if (TOKEN_PREFIX.test(value)) return true
+  const alnum = value.replace(/[^A-Za-z0-9]/g, '')
+  if (alnum.length >= 32 && /^[A-Fa-f0-9]+$/.test(alnum)) return true
+  if (alnum.length < 20 || !/\d/.test(alnum) || !/[A-Za-z]/.test(alnum)) return false
+  // Random text alternates letters and digits often, and has short lowercase runs; words do neither.
+  let switches = 0
+  for (let i = 1; i < alnum.length; i++) if ((alnum[i] <= '9') !== (alnum[i - 1] <= '9')) switches++
+  if (switches / alnum.length >= 0.2) return true
+  const lower = alnum.match(/[a-z]+/g) ?? []
+  return /[A-Z]/.test(alnum) && lower.length > 0 && lower.join('').length / lower.length < 2.5
+}
+
+/**
+ * The configured values a server must never echo into a report: header values,
+ * their parts after an auth scheme, env values and the url. Short values are
+ * matched as whole words so a region such as `eu` does not damage other words.
+ */
+export function secretsFor(headers: Record<string, string>, env: Record<string, string>, url = ''): string[] {
+  const values = [...Object.values(headers), ...Object.values(headers).flatMap(value => value.split(/\s+/)), ...Object.values(env), url]
+  return [...new Set(values.filter(value => value && !/^(bearer|basic|token)$/i.test(value)))].sort((a, b) => b.length - a.length)
+}
 
 /**
  * Remove what could identify an account or grant access from server-written
- * text: configured header and env values, links, email addresses, credentials
- * after an auth scheme, and long token-like strings.
+ * text: configured values, links, email addresses, credentials written as
+ * `key=value` or after an auth scheme, and token-shaped strings. Input is
+ * bounded first so long server text cannot stall the worker.
  */
 export function redact(value: unknown, secrets: string[], max = 120): string {
-  let out = typeof value === 'string' ? value : ''
-  for (const secret of secrets) if (secret.length >= 4) out = out.replace(new RegExp(escapeRegExp(secret), 'g'), '[redacted]')
+  let out = typeof value === 'string' ? value.slice(0, Math.min(Math.max(max * 4, 512), 2048)) : ''
+  for (const secret of secrets) {
+    const pattern = escapeRegExp(secret)
+    out = out.replace(new RegExp(secret.length >= 8 ? pattern : `(?<![A-Za-z0-9])${pattern}(?![A-Za-z0-9])`, 'g'), '[redacted]')
+  }
   out = out
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, '[link]')
     .replace(/\bwww\.[^\s"'<>)]+/gi, '[link]')
-    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
-    .replace(/\b(bearer|basic|token|apikey|api[-_ ]key|key|secret|password)(\s*[:=]\s*|\s+)\S+/gi, '$1$2[redacted]')
-    .replace(/(?=[A-Za-z0-9_\-+/=.]*\d)(?=[A-Za-z0-9_\-+/=.]*[A-Za-z])[A-Za-z0-9_\-+/=.]{24,}/g, '[redacted]')
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[email]')
+    // `password=…` is a credential; `key: value` only when the value looks like one.
+    .replace(/\b(api[-_ ]?key|apikey|access[-_ ]?token|auth[-_ ]?token|token|secret|password|passwd|pwd|key)(\s*=\s*|\s*:\s*)([^\s,;]+)/gi, (match, name: string, separator: string, credential: string) =>
+      separator.includes('=') || /\d/.test(credential) || credential.length >= 16 || looksLikeToken(credential) ? `${name}${separator}[redacted]` : match)
+    .replace(/\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi, (match, scheme: string, space: string, credential: string) =>
+      /[\d=]/.test(credential) || /[A-Z]/.test(credential.slice(1)) ? `${scheme}${space}[redacted]` : match)
+    .replace(/[A-Za-z0-9+/=_.~-]{8,}/g, run => looksLikeToken(run) ? '[redacted]' : run)
   return printable(out, max)
 }
 
@@ -200,10 +242,10 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
   if (transport === 'stdio') return { ...base, status: 'not-probed', error: 'stdio servers start inside the task container' }
   const headers = Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, value.replace(reference, (_, name: string) => env[name] ?? '')]))
   // Never let a server echo what we sent it into a report.
-  const secrets = [...Object.values(headers), ...Object.values(headers).flatMap(value => value.split(/\s+/)), ...Object.values(env), server.url ?? '']
-    .filter(value => value.length >= 4).sort((a, b) => b.length - a.length)
-  const leaks = (value: string) => secrets.some(secret => value.includes(secret))
-  const toolName = (value: unknown) => typeof value === 'string' && TOOL_NAME.test(value) && !leaks(value) ? value : 'invalid-name'
+  const secrets = secretsFor(headers, env, server.url)
+  // An identifier is kept only if filtering would leave it unchanged.
+  const safe = (value: unknown, pattern: RegExp): value is string => typeof value === 'string' && pattern.test(value) && redact(value, secrets, 256) === value
+  const toolName = (value: unknown) => safe(value, TOOL_NAME) ? value : 'invalid-name'
   const signal = AbortSignal.timeout(timeoutMs)
   let client: Awaited<ReturnType<typeof streamable>> | undefined
   try {
@@ -223,15 +265,16 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
     return {
       ...base, status: 'ok',
       server: { name: redact(info.name, secrets, 64) || 'unknown', version: redact(info.version, secrets, 64) || 'unknown' },
-      ...(typeof init.protocolVersion === 'string' && /^[\w.-]{1,32}$/.test(init.protocolVersion) ? { protocolVersion: init.protocolVersion } : {}),
+      ...(safe(init.protocolVersion, /^[\w.-]{1,32}$/) ? { protocolVersion: init.protocolVersion } : {}),
       tools: definitions.map(tool => toolName(tool.name)).slice(0, 200),
       toolCount: definitions.length,
+      ...(cursor ? { toolsIncomplete: true as const } : {}),
       toolsHash: createHash('sha256').update(JSON.stringify(definitions)).digest('hex').slice(0, 12),
       // What the agent is told about each tool, filtered like everything else a server writes.
       details: definitions.slice(0, 100).map(tool => {
         const schema = tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema) ? tool.inputSchema as Json : {}
         const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Json : {}
-        const params = Object.keys(properties).filter(name => PARAM_NAME.test(name) && !leaks(name)).slice(0, 20)
+        const params = Object.keys(properties).filter(name => safe(name, PARAM_NAME)).slice(0, 20)
         const required = Array.isArray(schema.required) ? [...new Set((schema.required as unknown[]).filter((name): name is string => typeof name === 'string' && params.includes(name)))] : []
         return { name: toolName(tool.name), description: typeof tool.description === 'string' ? redact(tool.description.trim().split('\n')[0], secrets, 300) : '', params, required }
       }),
@@ -252,6 +295,6 @@ export function describeSnapshots(snapshots: McpSnapshot[]): string {
   return snapshots.map(s => {
     if (s.status !== 'ok') return `${s.name}: ${s.status === 'not-probed' ? 'not probed (stdio)' : `probe failed (${s.error})`}`
     const count = s.toolCount ?? s.tools?.length ?? 0
-    return `${s.name}: ${s.server?.name ?? 'unknown'} ${s.server?.version ?? 'unknown'}, ${count} ${count === 1 ? 'tool' : 'tools'} #${s.toolsHash}`
+    return `${s.name}: ${s.server?.name ?? 'unknown'} ${s.server?.version ?? 'unknown'}, ${count}${s.toolsIncomplete ? '+' : ''} ${count === 1 && !s.toolsIncomplete ? 'tool' : 'tools'} #${s.toolsHash}`
   }).join('; ').slice(0, 256)
 }
