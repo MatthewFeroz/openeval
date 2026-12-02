@@ -37,7 +37,8 @@ export function ComparisonBuilder({ machines, managed, now, baseline, customBuil
   const [b, setB] = useState(query.get('harnessB') ?? baseline?.profiles[1]?.agent ?? '')
   const [modelA, setModelA] = useState(baseline?.profiles[0]?.model ?? ''), [modelB, setModelB] = useState(baseline?.profiles[1]?.model ?? '')
   const [vendor, setVendor] = useState(baseline?.profiles[0]?.vendor ?? '')
-  const [mcpA, setMcpA] = useState(baseline?.goal === 'mcp' ? mcpLabel(baseline.profiles[0]) : ''), [mcpB, setMcpB] = useState(baseline?.goal === 'mcp' && baseline.profiles[1] ? mcpLabel(baseline.profiles[1]) : '')
+  // MCP setups are chosen by profile: two approvals can share server names but differ in endpoint or version.
+  const [mcpA, setMcpA] = useState(baseline?.goal === 'mcp' ? baseline.profiles[0]?.id ?? '' : ''), [mcpB, setMcpB] = useState(baseline?.goal === 'mcp' ? baseline.profiles[1]?.id ?? '' : '')
   const [title, setTitle] = useState(baseline ? `${baseline.title} repeat`.slice(0, 120) : '')
   const [budget, setBudget] = useState(Math.min(2, managed.policy?.maxBudgetUsd ?? 2))
   const [minutes, setMinutes] = useState(baseline?.runSettings?.timeoutSeconds ? baseline.runSettings.timeoutSeconds / 30 : Math.min(30, managed.policy?.maxMinutes ?? 30))
@@ -58,11 +59,14 @@ export function ComparisonBuilder({ machines, managed, now, baseline, customBuil
   const vendors = [...new Set(choices.filter(p => p.model === firstModel && [firstHarness, ...(goal === 'harnesses' ? [secondHarness] : [])].includes(p.agent)).map(p => p.vendor!))]
   const servingVendor = vendor || defaults[0]?.vendor || vendors[0] || ''
   const pair = goal === 'harnesses' ? [[firstHarness, firstModel], [secondHarness, firstModel]] : [[firstHarness, firstModel], [firstHarness, secondModel]]
-  const setups = [...new Set(choices.filter(p => p.agent === firstHarness && p.model === firstModel && p.vendor === servingVendor).map(mcpLabel))].sort((x, y) => Number(y === mcpLabel({})) - Number(x === mcpLabel({})) || x.localeCompare(y))
+  const none = mcpLabel({})
+  const setupProfiles = choices.filter(p => p.agent === firstHarness && p.model === firstModel && p.vendor === servingVendor).sort((x, y) => Number(mcpLabel(y) === none) - Number(mcpLabel(x) === none) || mcpLabel(x).localeCompare(mcpLabel(y)) || x.id.localeCompare(y.id))
+  const setups = setupProfiles.map(p => p.id)
+  const setupNames = Object.fromEntries(setupProfiles.map(p => [p.id, setupProfiles.filter(q => mcpLabel(q) === mcpLabel(p)).length > 1 ? `${mcpLabel(p)} (${p.id})` : mcpLabel(p)]))
   const firstSetup = setups.includes(mcpA) ? mcpA : setups[0] ?? ''
-  const secondSetup = setups.includes(mcpB) && mcpB !== firstSetup ? mcpB : setups.find(s => s !== firstSetup) ?? ''
+  const secondSetup = setups.includes(mcpB) && mcpB !== firstSetup ? mcpB : setups.find(s => s !== firstSetup && mcpLabel(setupProfiles.find(p => p.id === s)!) !== mcpLabel(setupProfiles.find(p => p.id === firstSetup)!)) ?? setups.find(s => s !== firstSetup) ?? ''
   const selected = goal === 'mcp'
-    ? [firstSetup, secondSetup].map(setup => choices.find(p => p.agent === firstHarness && p.model === firstModel && p.vendor === servingVendor && mcpLabel(p) === setup))
+    ? [firstSetup, secondSetup].map(id => setupProfiles.find(p => p.id === id))
     : pair.map(([agent, model]) => choices.find(p => p.agent === agent && p.model === model && (model !== firstModel || p.vendor === servingVendor)))
   const ready = !!machine && machine.enabled && machine.ready && now - machine.lastSeen < RUNNER_ONLINE_MS
   const attempts = baseline?.attempts ?? 1
@@ -120,8 +124,8 @@ export function ComparisonBuilder({ machines, managed, now, baseline, customBuil
       {goal === 'models' && <Choice title="Second model" value={secondModel} values={models.filter(m => m !== firstModel)} onChange={value => {setModelB(value); setConsent(false)}} />}
       {execution === 'connected' && <Choice title="Serving vendor for first model" value={servingVendor} values={vendors} onChange={value => {setVendor(value); setConsent(false)}} />}
     </div>
-    {goal === 'mcp' && <div className="comparison-options"><Choice title="First MCP setup" value={firstSetup} values={setups} names={Object.fromEntries(setups.map(s => [s, s]))} onChange={value => {setMcpA(value); setConsent(false)}} />
-      <Choice title="Second MCP setup" value={secondSetup} values={setups.filter(s => s !== firstSetup)} names={Object.fromEntries(setups.map(s => [s, s]))} onChange={value => {setMcpB(value); setConsent(false)}} /></div>}
+    {goal === 'mcp' && <div className="comparison-options"><Choice title="First MCP setup" value={firstSetup} values={setups} names={setupNames} onChange={value => {setMcpA(value); setConsent(false)}} />
+      <Choice title="Second MCP setup" value={secondSetup} values={setups.filter(s => s !== firstSetup)} names={setupNames} onChange={value => {setMcpB(value); setConsent(false)}} /></div>}
     {execution === 'managed' && <div className="comparison-options"><label>Gateway model spend limit (USD)<input type="number" min="0.10" step="0.10" max={managed.policy?.maxBudgetUsd ?? 0} value={budget} onChange={e => {setBudget(Number(e.target.value)); setConsent(false)}} /></label><label>Comparison execution time (minutes)<input type="number" min={10} max={managed.policy?.maxMinutes ?? 60} value={minutes} disabled={!!baseline} onChange={e => {setMinutes(Number(e.target.value)); setConsent(false)}} /></label></div>}
     <label>Comparison name<input maxLength={120} value={title} onChange={e => setTitle(e.target.value)} placeholder="Codex vs Pi on the same model" /></label>
     <section className="evaluation-run-summary" aria-label="Comparison review" data-tour="comparison-review"><h3>Review comparison</h3><p>{count === null ? 'Choose two configured combinations to preview the trial count.' : `${count} task attempts.`} {goal === 'harnesses' ? 'The model and task snapshot stay fixed. Review the configured serving routes below.' : goal === 'mcp' ? 'The harness, model, serving vendor and task snapshot stay fixed; only the MCP servers differ.' : 'The harness and task snapshot stay fixed; model routes are recorded separately.'}</p>

@@ -16,7 +16,7 @@ export function validateComparison(goal: ComparisonGoal, profiles: Pick<RunnerPr
   const harnesses = new Set(profiles.map(p => p.agent)).size, models = new Set(profiles.map(p => p.model)).size
   if (goal === 'harnesses' && (profiles.length !== 2 || harnesses !== 2 || models !== 1 || new Set(profiles.map(p => p.vendor)).size !== 1)) throw new Error('A harness comparison needs two harnesses, one model and one serving vendor.')
   if (goal === 'models' && (profiles.length !== 2 || harnesses !== 1 || models !== 2)) throw new Error('A model comparison needs two models and one harness.')
-  if (goal === 'mcp' && (profiles.length !== 2 || harnesses !== 1 || models !== 1 || new Set(profiles.map(p => p.vendor)).size !== 1 || new Set(profiles.map(mcpLabel)).size !== 2)) throw new Error('An MCP comparison needs one harness, one model, one serving vendor and two different MCP setups.')
+  if (goal === 'mcp' && (profiles.length !== 2 || harnesses !== 1 || models !== 1 || new Set(profiles.map(p => p.vendor)).size !== 1 || new Set(profiles.map(mcpLabel)).size !== 2)) throw new Error('An MCP comparison needs one harness, one model, one serving vendor and two different MCP setups. Give the setups different server names: reports tell them apart by name.')
 }
 
 export function sameSettings(a?: RunSettings | null, b?: RunSettings | null) {
