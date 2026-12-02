@@ -35,6 +35,8 @@ export const MAX_PROBE_BYTES = 2_000_000
 const reference = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 /** MCP tool names are 1-128 characters from this set; a few servers also use `/`. */
 const TOOL_NAME = /^[A-Za-z0-9_./-]{1,128}$/
+/** Input-schema property names shown in the preview. */
+const PARAM_NAME = /^[A-Za-z0-9_.$-]{1,64}$/
 
 /** An error whose message was written here, never by the server, so it is safe to record. */
 class ProbeError extends Error {}
@@ -200,6 +202,8 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
   // Never let a server echo what we sent it into a report.
   const secrets = [...Object.values(headers), ...Object.values(headers).flatMap(value => value.split(/\s+/)), ...Object.values(env), server.url ?? '']
     .filter(value => value.length >= 4).sort((a, b) => b.length - a.length)
+  const leaks = (value: string) => secrets.some(secret => value.includes(secret))
+  const toolName = (value: unknown) => typeof value === 'string' && TOOL_NAME.test(value) && !leaks(value) ? value : 'invalid-name'
   const signal = AbortSignal.timeout(timeoutMs)
   let client: Awaited<ReturnType<typeof streamable>> | undefined
   try {
@@ -220,15 +224,16 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
       ...base, status: 'ok',
       server: { name: redact(info.name, secrets, 64) || 'unknown', version: redact(info.version, secrets, 64) || 'unknown' },
       ...(typeof init.protocolVersion === 'string' && /^[\w.-]{1,32}$/.test(init.protocolVersion) ? { protocolVersion: init.protocolVersion } : {}),
-      tools: definitions.map(tool => typeof tool.name === 'string' && TOOL_NAME.test(tool.name) && !secrets.some(secret => (tool.name as string).includes(secret)) ? tool.name : 'invalid-name').slice(0, 200),
+      tools: definitions.map(tool => toolName(tool.name)).slice(0, 200),
       toolCount: definitions.length,
       toolsHash: createHash('sha256').update(JSON.stringify(definitions)).digest('hex').slice(0, 12),
+      // What the agent is told about each tool, filtered like everything else a server writes.
       details: definitions.slice(0, 100).map(tool => {
         const schema = tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema) ? tool.inputSchema as Json : {}
         const properties = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties) ? schema.properties as Json : {}
-        const params = Object.keys(properties).slice(0, 20).map(name => text(name, 64))
-        const required = Array.isArray(schema.required) ? (schema.required as unknown[]).map(name => text(name, 64)).filter(name => params.includes(name)) : []
-        return { name: text(tool.name, 128), description: text(String(tool.description ?? '').trim().split('\n')[0], 300), params, required }
+        const params = Object.keys(properties).filter(name => PARAM_NAME.test(name) && !leaks(name)).slice(0, 20)
+        const required = Array.isArray(schema.required) ? [...new Set((schema.required as unknown[]).filter((name): name is string => typeof name === 'string' && params.includes(name)))] : []
+        return { name: toolName(tool.name), description: typeof tool.description === 'string' ? redact(tool.description.trim().split('\n')[0], secrets, 300) : '', params, required }
       }),
     }
   } catch (error) {

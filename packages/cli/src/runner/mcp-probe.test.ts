@@ -100,3 +100,21 @@ test('redact removes links, emails, auth values and token-like strings', () => {
   expect(redact('Search the docs for a library', [])).toBe('Search the docs for a library')
   expect(redact('uses acme-corp internally', ['acme-corp'])).toBe('uses [redacted] internally')
 })
+
+test('tool previews keep the first description line and parameter names, filtered', async () => {
+  const url = serve(async request => {
+    const message = await rpc(request)
+    if (message.method === 'initialize') return reply(message.id, { serverInfo: { name: 'Docs', version: '1' } })
+    if (message.method === 'tools/list') return reply(message.id, { tools: [
+      { name: 'search', description: `Search https://tenant.example.test/api with ${SECRET}\nSecond line`, inputSchema: { properties: { query: {}, 'bad name': {}, [SECRET]: {} }, required: ['query', 'bad name'] } },
+      { name: 'raw', description: { not: 'text' } },
+    ] })
+    return new Response(null, { status: 202 })
+  })
+  const [snapshot] = await probeMcpServers([{ name: 'docs', transport: 'http', url, headers }], env)
+  expect(snapshot.details).toEqual([
+    { name: 'raw', description: '', params: [], required: [] },
+    { name: 'search', description: 'Search [link] with [redacted]', params: ['query'], required: ['query'] },
+  ])
+  expect(JSON.stringify(snapshot)).not.toContain(SECRET)
+})

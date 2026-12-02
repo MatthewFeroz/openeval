@@ -9,10 +9,30 @@ export type RunnerProfile = {
   mcpTools?: McpTools
 }
 export type McpTool = { name: string; description: string; params: string[]; required: string[] }
-export type McpServerTools = { name: string; status: 'ok' | 'error' | 'not-probed'; server?: { name: string; version: string }; toolsHash?: string; tools?: McpTool[]; error?: string }
+/** `toolCount` is how many tools the server listed; `tools` may hold fewer, or be omitted to save space. */
+export type McpServerTools = { name: string; status: 'ok' | 'error' | 'not-probed'; server?: { name: string; version: string }; toolsHash?: string; toolCount?: number; tools?: McpTool[]; error?: string }
 export type McpTools = { probedAt: string; servers: McpServerTools[] }
 export const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/
 export const MAX_MCP_SERVERS = 8
+export const MAX_MCP_TOOLS = 100
+/** Largest tool list for one profile, as JSON characters. */
+export const MAX_MCP_TOOLS_JSON = 48_000
+/** All of a worker's tool lists together, well inside Convex's 1 MiB runner document. */
+export const MAX_MCP_TOOLS_TOTAL = 200_000
+const mcpText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && ![...value].some(c => c.charCodeAt(0) < 32)
+/** The worker and the backend accept the same tool-list shape and bounds. */
+export function validMcpTools(tools: McpTools, names: string[]): boolean {
+  if (!tools || typeof tools !== 'object' || !mcpText(tools.probedAt, 64) || !tools.probedAt.trim() || !Array.isArray(tools.servers) || tools.servers.length > MAX_MCP_SERVERS || JSON.stringify(tools).length > MAX_MCP_TOOLS_JSON) return false
+  return tools.servers.every(s => !!s && typeof s === 'object' && typeof s.name === 'string' && names.includes(s.name)
+    && (s.status === 'ok' || s.status === 'error' || s.status === 'not-probed')
+    && (s.server === undefined || (mcpText(s.server.name, 64) && mcpText(s.server.version, 64)))
+    && (s.toolsHash === undefined || (typeof s.toolsHash === 'string' && /^[a-f0-9]{12}$/.test(s.toolsHash)))
+    && (s.toolCount === undefined || (Number.isSafeInteger(s.toolCount) && s.toolCount >= (s.tools?.length ?? 0) && s.toolCount <= 1_000_000))
+    && (s.error === undefined || mcpText(s.error, 160))
+    && (s.tools === undefined || (Array.isArray(s.tools) && s.tools.length <= MAX_MCP_TOOLS && s.tools.every(t => !!t && mcpText(t.name, 128) && !!t.name && mcpText(t.description, 300)
+      && Array.isArray(t.params) && t.params.length <= 20 && t.params.every(param => mcpText(param, 64) && !!param)
+      && Array.isArray(t.required) && t.required.length <= 20 && t.required.every(name => t.params.includes(name))))))
+}
 /** Readable MCP setup, e.g. `context7, github`, or `No MCP servers`. */
 export function mcpLabel(profile: Pick<RunnerProfile, 'mcp'>) {
   return profile.mcp?.length ? profile.mcp.join(', ') : 'No MCP servers'
@@ -54,14 +74,12 @@ export function validateProfiles(profiles: RunnerProfile[]) {
     if (p.taskSet !== undefined && !/^[a-f0-9]{64}$/.test(p.taskSet)) throw new Error('Invalid task set identity.')
     if (p.vendor !== undefined && (!p.vendor.trim() || p.vendor.length > 160 || [...p.vendor].some(c => c.charCodeAt(0) < 32))) throw new Error('Invalid vendor.')
     if (p.mcp !== undefined && (!Array.isArray(p.mcp) || !p.mcp.length || p.mcp.length > MAX_MCP_SERVERS || p.mcp.some(name => typeof name !== 'string' || !MCP_SERVER_NAME.test(name)) || p.mcp.some((name, i) => i > 0 && p.mcp![i - 1] >= name))) throw new Error('Invalid MCP server names.')
-    if (p.mcpTools !== undefined) {
-      const validStatus = (status: string) => status === 'ok' || status === 'error' || status === 'not-probed'
-      if (!p.mcp?.length || typeof p.mcpTools.probedAt !== 'string' || !p.mcpTools.probedAt.trim() || p.mcpTools.probedAt.length > 64 || !Array.isArray(p.mcpTools.servers) || p.mcpTools.servers.length > MAX_MCP_SERVERS || JSON.stringify(p.mcpTools).length > 48_000 || p.mcpTools.servers.some(s => typeof s.name !== 'string' || !p.mcp!.includes(s.name) || !validStatus(s.status) || (s.tools !== undefined && (!Array.isArray(s.tools) || s.tools.length > 100)))) throw new Error('Invalid MCP tool list.')
-    }
+    if (p.mcpTools !== undefined && (!p.mcp?.length || !validMcpTools(p.mcpTools, p.mcp))) throw new Error('Invalid MCP tool list.')
     if (p.maxAttempts !== undefined && (!Number.isSafeInteger(p.maxAttempts) || p.maxAttempts < p.attempts || !Number.isSafeInteger(p.maxAttempts * p.tasks))) throw new Error('Invalid approved attempt limit.')
     if (![p.tasks, p.attempts, p.timeoutSeconds].every(Number.isSafeInteger) || p.tasks < 1 || p.attempts < 1 || !Number.isSafeInteger(p.tasks * p.attempts) || p.timeoutSeconds < 30) throw new Error('Profiles require positive safe integer task and attempt counts and a time limit of at least 30 seconds.')
     runTimeoutSeconds(p, p.maxAttempts ?? p.attempts)
   }
+  if (JSON.stringify(profiles.map(p => p.mcpTools ?? 0)).length > MAX_MCP_TOOLS_TOTAL) throw new Error('MCP tool lists are too large.')
   return profiles
 }
 

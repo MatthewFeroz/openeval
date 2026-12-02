@@ -236,8 +236,10 @@ openeval runner setup --benchmark tblite-smoke --source ~/.heval/benchmarks/open
   --model YOUR_MODEL_ID --harnesses claude-code --mcp ~/mcp/servers.json --mcp-env ~/mcp/tokens.env
 ```
 
-Each setup becomes its own approved profile. OpenEval shows only the server
-names; URLs, commands and tokens stay on the worker. Write credentials in
+Each setup becomes its own approved profile. OpenEval shows the server names
+and, before a comparison starts, a preview of each remote server's tools: names,
+the first line of each description and parameter names, filtered as described
+below. URLs, commands and tokens stay on the worker. Write credentials in
 headers as `${NAME}` and put their values in the `--mcp-env` file (`NAME=value`
 lines). The runner passes Harbor only the variables those headers reference,
 when a run starts. Setup refuses literal credentials in `Authorization`, key,
@@ -264,6 +266,10 @@ same.
   and a failed probe records a short local reason (such as `HTTP 401 for
   initialize` or `timed out`), never the server's own message. A legacy SSE
   server may only direct requests to its own origin.
+- The tool preview is probed at `runner setup --mcp` and again whenever the
+  worker starts, and cached in `mcp-tools/` beside `profiles.json`. It is
+  informational and not part of the approval. Large lists are shortened to fit
+  the worker's updates; the builder then says how many tools it is showing.
 - Each trial records how many calls the agent made to the configured MCP
   servers, from Claude Code's and Codex's logs. Calls to servers a task provides
   itself are not counted. Other harnesses show the count as not recorded. A setup that

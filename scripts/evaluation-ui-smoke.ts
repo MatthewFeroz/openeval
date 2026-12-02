@@ -27,7 +27,7 @@ profiles.push({
     probedAt: '2026-11-25T19:02:00.000Z',
     servers: [
       {
-        name: 'context7', status: 'ok', server: { name: 'Context7', version: '4.7.3' }, toolsHash: 'efa09f9ae72e',
+        name: 'context7', status: 'ok', server: { name: 'Context7', version: '4.7.3' }, toolsHash: 'efa09f9ae72e', toolCount: 3,
         tools: [
           { name: 'resolve-library-id', description: 'Resolves a package name to a Context7 library ID.', params: ['query', 'libraryName'], required: ['query', 'libraryName'] },
           { name: 'query-docs', description: 'Retrieves documentation and code examples.', params: ['libraryId', 'query', 'language'], required: ['libraryId', 'query'] },
@@ -288,6 +288,10 @@ try {
  await expect(mcpPreview).toContainText('resolve-library-id')
  await expect(mcpPreview).toContainText('libraryId, query, language?')
  await expect(mcpPreview).toContainText('stdio · not probed')
+ // A shortened list says so instead of presenting itself as complete.
+ await expect(mcpPreview).toContainText('3 tools')
+ await expect(mcpPreview).toContainText('Showing 2 of 3 tools.')
+ if(capture)await mcpPreview.screenshot({path:`${capture}/mcp-tool-list.png`})
  await page.getByLabel('First MCP setup',{exact:true}).selectOption('broken-mcp')
  await expect(mcpPreview).toContainText('HTTP 401 for initialize')
  await page.getByLabel('First MCP setup',{exact:true}).selectOption('unprobed')
