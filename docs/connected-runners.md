@@ -241,7 +241,12 @@ names; URLs, commands and tokens stay on the worker. Write credentials in
 headers as `${NAME}` and put their values in the `--mcp-env` file (`NAME=value`
 lines). The runner passes Harbor only the variables those headers reference,
 when a run starts. Setup refuses literal credentials in `Authorization`, key,
-token, secret or cookie headers.
+token, secret, session or cookie headers: write the whole value as `${NAME}` or
+`Bearer ${NAME}`. It also refuses credentials in a URL query string, and
+variable names the worker or a model provider already uses, such as
+`OPENAI_API_KEY` or `PATH`; prefer names like `MCP_GITHUB_TOKEN`. Run setup
+again with another `--mcp-env` file to rotate the tokens; the approval stays the
+same.
 
 - `stdio` servers run their `command` inside the task container, so the task
   image must provide it (for example `npx` needs Node.js).
@@ -254,8 +259,14 @@ token, secret or cookie headers.
   example `context7: Context7 4.7.3, 2 tools #efa09f9ae72e`. Hosted servers can
   change between runs; a different version or hash means a different
   treatment. `stdio` servers start inside the task container and are not probed.
-- Each trial records how many MCP tool calls the agent made, from Claude Code's
-  and Codex's logs. Other harnesses show the count as not recorded. A setup that
+  Everything a server reports is filtered before it is saved: links, email
+  addresses, the configured header values and token-like strings are removed,
+  and a failed probe records a short local reason (such as `HTTP 401 for
+  initialize` or `timed out`), never the server's own message. A legacy SSE
+  server may only direct requests to its own origin.
+- Each trial records how many calls the agent made to the configured MCP
+  servers, from Claude Code's and Codex's logs. Calls to servers a task provides
+  itself are not counted. Other harnesses show the count as not recorded. A setup that
   made no calls was available but unused.
 - Harness and model comparisons use only profiles without MCP servers, so MCP
   can't confound them. Results label each stack with its servers, such as

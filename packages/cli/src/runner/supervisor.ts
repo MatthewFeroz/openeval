@@ -108,6 +108,10 @@ export async function supervise(directory: string) {
     const mcpVariables = agent?.mcp_servers === undefined ? [] : validateMcpServers(agent.mcp_servers, agent.name).variables
     const mcpEnv = mcpVariables.length ? input.mcpEnvFile ? readMcpEnv(input.mcpEnvFile, mcpVariables) : undefined : {}
     if (!mcpEnv) throw new Error('MCP headers need an MCP env file.')
+    // Never let an MCP token replace a provider or process setting (or receive one).
+    const envFileNames = input.envFile && existsSync(input.envFile) ? [...readFileSync(input.envFile, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)].map(match => match[1]) : []
+    const colliding = Object.keys(mcpEnv).filter(name => name in env || envFileNames.includes(name) || name === 'PYTHONPATH' || name === 'HARBOR_TELEMETRY')
+    if (colliding.length) throw new Error(`MCP header variables ${colliding.join(', ')} collide with the run environment. Rename them in the MCP servers file and env file, then run setup again.`)
     Object.assign(env, mcpEnv)
     // Record which MCP server versions and tool definitions this run evaluates.
     if (Array.isArray(agent?.mcp_servers)) writeJson(join(directory, 'mcp-snapshot.json'), await probeMcpServers(agent.mcp_servers as never, mcpEnv))

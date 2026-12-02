@@ -5,6 +5,11 @@ import { createHash } from 'node:crypto'
  * can change between runs, so each run records its own snapshot: the server's
  * self-reported name and version, its tool names, and a hash of the full tool
  * definitions (names, descriptions and input schemas) that the agent sees.
+ *
+ * Snapshots reach hosted reports, so everything a server controls is filtered
+ * first: identifiers must look like identifiers, free text has links, configured
+ * secrets and token-like strings removed, and errors are local categories that
+ * never quote the server.
  */
 export type McpSnapshot = {
   name: string
@@ -13,6 +18,8 @@ export type McpSnapshot = {
   server?: { name: string; version: string }
   protocolVersion?: string
   tools?: string[]
+  /** How many tools the server listed; `tools` keeps at most 200 names. */
+  toolCount?: number
   /** First 12 hex characters of SHA-256 over the sorted tool definitions. */
   toolsHash?: string
   error?: string
@@ -21,8 +28,48 @@ type Server = { name: string; transport?: string; url?: string; headers?: Record
 type Json = Record<string, unknown>
 
 const PROTOCOL = '2025-06-18'
+/** Largest probe response read into memory, per request or per event stream. */
+export const MAX_PROBE_BYTES = 2_000_000
 const reference = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
-const text = (value: unknown, max = 120) => typeof value === 'string' ? [...value].map(c => c.charCodeAt(0) < 32 ? ' ' : c).join('').trim().slice(0, max) : ''
+/** MCP tool names are 1-128 characters from this set; a few servers also use `/`. */
+const TOOL_NAME = /^[A-Za-z0-9_./-]{1,128}$/
+
+/** An error whose message was written here, never by the server, so it is safe to record. */
+class ProbeError extends Error {}
+
+const printable = (value: unknown, max: number) => typeof value === 'string' ? [...value].map(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? ' ' : c).join('').replace(/\s+/g, ' ').trim().slice(0, max) : ''
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Remove what could identify an account or grant access from server-written
+ * text: configured header and env values, links, email addresses, credentials
+ * after an auth scheme, and long token-like strings.
+ */
+export function redact(value: unknown, secrets: string[], max = 120): string {
+  let out = typeof value === 'string' ? value : ''
+  for (const secret of secrets) if (secret.length >= 4) out = out.replace(new RegExp(escapeRegExp(secret), 'g'), '[redacted]')
+  out = out
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, '[link]')
+    .replace(/\bwww\.[^\s"'<>)]+/gi, '[link]')
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+    .replace(/\b(bearer|basic|token|apikey|api[-_ ]key|key|secret|password)(\s*[:=]\s*|\s+)\S+/gi, '$1$2[redacted]')
+    .replace(/(?=[A-Za-z0-9_\-+/=.]*\d)(?=[A-Za-z0-9_\-+/=.]*[A-Za-z])[A-Za-z0-9_\-+/=.]{24,}/g, '[redacted]')
+  return printable(out, max)
+}
+
+/** Read a response body, refusing one larger than the probe limit. */
+async function readLimited(res: Response): Promise<string> {
+  if (!res.body) return ''
+  const reader = res.body.getReader(), decoder = new TextDecoder()
+  let size = 0, body = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return body + decoder.decode()
+    size += value.byteLength
+    if (size > MAX_PROBE_BYTES) { await reader.cancel().catch(() => undefined); throw new ProbeError('response too large') }
+    body += decoder.decode(value, { stream: true })
+  }
+}
 
 /** Parse a JSON-RPC response from a JSON body or an SSE stream body. */
 function messages(body: string, contentType: string): Json[] {
@@ -32,39 +79,73 @@ function messages(body: string, contentType: string): Json[] {
       try { return data ? [JSON.parse(data) as Json] : [] } catch { return [] }
     })
   }
-  const parsed = JSON.parse(body) as Json | Json[]
-  return Array.isArray(parsed) ? parsed : [parsed]
+  try {
+    const parsed = JSON.parse(body) as Json | Json[]
+    return (Array.isArray(parsed) ? parsed : [parsed]).filter(message => message && typeof message === 'object')
+  } catch { throw new ProbeError('invalid response') }
+}
+
+/** Record a JSON-RPC error by its numeric code only; the message is server-written. */
+function rpcError(method: string, error: unknown): ProbeError {
+  const code = error && typeof error === 'object' ? (error as Json).code : undefined
+  return new ProbeError(`${method} failed${Number.isSafeInteger(code) ? ` (code ${code})` : ''}`)
+}
+
+function result(method: string, message: Json): Json {
+  if (message.error) throw rpcError(method, message.error)
+  if (!message.result || typeof message.result !== 'object' || Array.isArray(message.result)) throw new ProbeError(`invalid reply to ${method}`)
+  return message.result as Json
 }
 
 /** Streamable HTTP: one POST per request, with an optional session header. */
 async function streamable(url: string, headers: Record<string, string>, signal: AbortSignal) {
-  let session: string | undefined
+  let session: string | undefined, negotiated: string | undefined
   let id = 0
+  // After initialization every request names the negotiated protocol version.
+  const common = () => ({ ...headers, ...(session ? { 'Mcp-Session-Id': session } : {}), ...(negotiated ? { 'MCP-Protocol-Version': negotiated } : {}) })
   const send = async (method: string, params: Json, notification = false) => {
-    const res = await fetch(url, { method: 'POST', signal, redirect: 'error', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(session ? { 'Mcp-Session-Id': session } : {}), ...(id > 1 ? { 'MCP-Protocol-Version': PROTOCOL } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', method, params, ...(notification ? {} : { id: ++id }) }) })
+    const res = await fetch(url, { method: 'POST', signal, redirect: 'error', headers: { ...common(), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', method, params, ...(notification ? {} : { id: ++id }) }) })
     session = res.headers.get('mcp-session-id') ?? session
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${method}`)
-    if (notification) { await res.body?.cancel(); return {} }
-    const reply = messages(await res.text(), res.headers.get('content-type') ?? '').find(message => message.id === id)
-    if (!reply) throw new Error(`No reply to ${method}`)
-    if (reply.error) throw new Error(`${method} failed: ${text((reply.error as Json).message)}`)
-    return reply.result as Json
+    if (!res.ok) { await res.body?.cancel().catch(() => undefined); throw new ProbeError(`HTTP ${res.status} for ${method}`) }
+    if (notification) { await res.body?.cancel().catch(() => undefined); return {} }
+    const reply = messages(await readLimited(res), res.headers.get('content-type') ?? '').find(message => message.id === id)
+    if (!reply) throw new ProbeError(`no reply to ${method}`)
+    const value = result(method, reply)
+    if (method === 'initialize') negotiated = typeof value.protocolVersion === 'string' && /^[\w.-]{1,32}$/.test(value.protocolVersion) ? value.protocolVersion : PROTOCOL
+    return value
   }
-  const close = async () => { if (session) await fetch(url, { method: 'DELETE', signal, headers: { ...headers, 'Mcp-Session-Id': session } }).catch(() => undefined) }
+  const close = async () => { if (session) await fetch(url, { method: 'DELETE', signal, redirect: 'error', headers: common() }).then(res => res.body?.cancel()).catch(() => undefined) }
   return { send, close }
 }
 
-/** Legacy SSE: requests are POSTed to an endpoint the event stream announces; replies arrive on the stream. */
+/**
+ * Legacy SSE: requests are POSTed to an endpoint the event stream announces;
+ * replies arrive on the stream. The endpoint must be on the server's own
+ * origin, because every request to it carries the configured headers.
+ */
 async function sse(url: string, headers: Record<string, string>, signal: AbortSignal) {
   const res = await fetch(url, { signal, redirect: 'error', headers: { ...headers, Accept: 'text/event-stream' } })
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} opening the event stream`)
+  if (!res.ok || !res.body) { await res.body?.cancel().catch(() => undefined); throw new ProbeError(`HTTP ${res.status} opening the event stream`) }
+  const origin = new URL(url).origin
   const reader = res.body.getReader(), decoder = new TextDecoder()
-  let buffer = '', endpoint: string | undefined
-  const pending = new Map<number, (message: Json) => void>()
+  let buffer = '', size = 0
+  let endpoint: string | undefined, failure: ProbeError | undefined
+  const pending = new Map<number, { done: (message: Json) => void; fail: (error: Error) => void }>()
+  const stop = (error: ProbeError) => {
+    failure ??= error
+    for (const waiter of pending.values()) waiter.fail(failure)
+    pending.clear()
+  }
+  const onAbort = () => { stop(new ProbeError('timed out')); void reader.cancel().catch(() => undefined) }
+  signal.addEventListener('abort', onAbort, { once: true })
+  let announced: () => void = () => undefined
+  const ready = new Promise<void>(done => { announced = done })
   const pump = (async () => {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) return
+      size += value.byteLength
+      if (size > MAX_PROBE_BYTES) throw new ProbeError('response too large')
       buffer += decoder.decode(value, { stream: true })
       const events = buffer.split(/\r?\n\r?\n/)
       buffer = events.pop() ?? ''
@@ -72,24 +153,40 @@ async function sse(url: string, headers: Record<string, string>, signal: AbortSi
         const lines = event.split(/\r?\n/)
         const kind = lines.find(line => line.startsWith('event:'))?.slice(6).trim() ?? 'message'
         const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
-        if (kind === 'endpoint') endpoint = new URL(data, url).toString()
-        else try { const message = JSON.parse(data) as Json; pending.get(message.id as number)?.(message) } catch { /* not JSON-RPC */ }
+        if (kind === 'endpoint') {
+          let target: URL | undefined
+          try { target = new URL(data, url) } catch { /* invalid below */ }
+          if (!target || target.origin !== origin) throw new ProbeError('event stream announced an endpoint on another origin')
+          endpoint = target.toString()
+          announced()
+        } else {
+          let message: Json | undefined
+          try { message = JSON.parse(data) as Json } catch { /* not JSON-RPC */ }
+          const waiter = message && typeof message === 'object' ? pending.get(message.id as number) : undefined
+          if (waiter) { pending.delete(message!.id as number); waiter.done(message!) }
+        }
       }
     }
-  })().catch(() => undefined)
-  while (!endpoint) { if (signal.aborted) throw new Error('Timed out waiting for the SSE endpoint'); await new Promise(done => setTimeout(done, 50)) }
+  })().then(
+    () => stop(new ProbeError('event stream closed')),
+    error => stop(error instanceof ProbeError ? error : new ProbeError(signal.aborted ? 'timed out' : 'event stream failed')),
+  ).finally(() => { signal.removeEventListener('abort', onAbort); announced() })
+  const close = async () => { stop(new ProbeError('closed')); await reader.cancel().catch(() => undefined); await pump }
+  await ready
+  if (!endpoint) { await close(); throw failure ?? new ProbeError('event stream closed') }
   let id = 0
   const send = async (method: string, params: Json, notification = false) => {
+    if (failure) throw failure
     const current = notification ? undefined : ++id
-    const reply = current === undefined ? undefined : new Promise<Json>(done => pending.set(current, done))
+    const reply = current === undefined ? undefined : new Promise<Json>((done, fail) => pending.set(current, { done, fail }))
+    // Attach a handler now so a stream failure before we await is not unhandled.
+    reply?.catch(() => undefined)
     const post = await fetch(endpoint!, { method: 'POST', signal, redirect: 'error', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method, params, ...(current === undefined ? {} : { id: current }) }) })
-    if (!post.ok) throw new Error(`HTTP ${post.status} for ${method}`)
+    await post.body?.cancel().catch(() => undefined)
+    if (!post.ok) { if (current !== undefined) pending.delete(current); throw new ProbeError(`HTTP ${post.status} for ${method}`) }
     if (!reply) return {}
-    const message = await reply
-    if (message.error) throw new Error(`${method} failed: ${text((message.error as Json).message)}`)
-    return message.result as Json
+    return result(method, await reply)
   }
-  const close = async () => { await reader.cancel().catch(() => undefined); await pump }
   return { send, close }
 }
 
@@ -98,6 +195,9 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
   const base = { name: server.name, transport }
   if (transport === 'stdio') return { ...base, status: 'not-probed', error: 'stdio servers start inside the task container' }
   const headers = Object.fromEntries(Object.entries(server.headers ?? {}).map(([key, value]) => [key, value.replace(reference, (_, name: string) => env[name] ?? '')]))
+  // Never let a server echo what we sent it into a report.
+  const secrets = [...Object.values(headers), ...Object.values(headers).flatMap(value => value.split(/\s+/)), ...Object.values(env), server.url ?? '']
+    .filter(value => value.length >= 4).sort((a, b) => b.length - a.length)
   const signal = AbortSignal.timeout(timeoutMs)
   let client: Awaited<ReturnType<typeof streamable>> | undefined
   try {
@@ -108,22 +208,23 @@ async function probe(server: Server, env: Record<string, string>, timeoutMs: num
     let cursor: string | undefined
     for (let page = 0; page < 20; page++) {
       const result = await client.send('tools/list', cursor ? { cursor } : {})
-      if (Array.isArray(result.tools)) tools.push(...result.tools as Json[])
+      if (Array.isArray(result.tools)) tools.push(...(result.tools as unknown[]).filter((tool): tool is Json => !!tool && typeof tool === 'object' && !Array.isArray(tool)))
       cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined
       if (!cursor) break
     }
-    const info = (init.serverInfo ?? {}) as Json
+    const info = (init.serverInfo && typeof init.serverInfo === 'object' ? init.serverInfo : {}) as Json
     const definitions = tools.map(tool => ({ name: tool.name, description: tool.description ?? null, inputSchema: tool.inputSchema ?? null })).sort((a, b) => String(a.name).localeCompare(String(b.name)))
     return {
       ...base, status: 'ok',
-      server: { name: text(info.name) || 'unknown', version: text(info.version, 64) || 'unknown' },
-      ...(typeof init.protocolVersion === 'string' ? { protocolVersion: text(init.protocolVersion, 32) } : {}),
-      tools: definitions.map(tool => text(tool.name, 128)).slice(0, 200),
+      server: { name: redact(info.name, secrets, 64) || 'unknown', version: redact(info.version, secrets, 64) || 'unknown' },
+      ...(typeof init.protocolVersion === 'string' && /^[\w.-]{1,32}$/.test(init.protocolVersion) ? { protocolVersion: init.protocolVersion } : {}),
+      tools: definitions.map(tool => typeof tool.name === 'string' && TOOL_NAME.test(tool.name) && !secrets.some(secret => (tool.name as string).includes(secret)) ? tool.name : 'invalid-name').slice(0, 200),
+      toolCount: definitions.length,
       toolsHash: createHash('sha256').update(JSON.stringify(definitions)).digest('hex').slice(0, 12),
     }
   } catch (error) {
-    // Never echo headers or URLs: either can carry credentials.
-    return { ...base, status: 'error', error: signal.aborted ? 'timed out' : text((error as Error).message, 160) || 'unreachable' }
+    // Only locally written messages are recorded: server text, headers and URLs can carry credentials.
+    return { ...base, status: 'error', error: signal.aborted ? 'timed out' : error instanceof ProbeError ? error.message : 'unreachable' }
   } finally { await client?.close().catch(() => undefined) }
 }
 
@@ -134,7 +235,9 @@ export function probeMcpServers(servers: Server[], env: Record<string, string>, 
 
 /** One short line per server, e.g. `context7: Context7 1.2.3, 2 tools #3f9a2c1b4d5e`. */
 export function describeSnapshots(snapshots: McpSnapshot[]): string {
-  return snapshots.map(s => s.status === 'ok'
-    ? `${s.name}: ${s.server!.name} ${s.server!.version}, ${s.tools!.length} ${s.tools!.length === 1 ? 'tool' : 'tools'} #${s.toolsHash}`
-    : `${s.name}: ${s.status === 'not-probed' ? 'not probed (stdio)' : `probe failed (${s.error})`}`).join('; ').slice(0, 256)
+  return snapshots.map(s => {
+    if (s.status !== 'ok') return `${s.name}: ${s.status === 'not-probed' ? 'not probed (stdio)' : `probe failed (${s.error})`}`
+    const count = s.toolCount ?? s.tools?.length ?? 0
+    return `${s.name}: ${s.server?.name ?? 'unknown'} ${s.server?.version ?? 'unknown'}, ${count} ${count === 1 ? 'tool' : 'tools'} #${s.toolsHash}`
+  }).join('; ').slice(0, 256)
 }

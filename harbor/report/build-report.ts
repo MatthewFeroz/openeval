@@ -65,15 +65,16 @@ function sectionsFor(rows: TrialRow[]): Section[] {
   // When it does not, the model is the comparison and there is no series -
   // `color === x` is dropped by buildChart, so this needs no special case.
   // One harness and model run with different MCP setups differ only by stack.
+  // Any harness and model run with several setups is charted by stack, so setups are never pooled.
   const variants = byStack(rows)
-  const x = manyAgents ? 'agent' : variants ? 'stack' : 'modelShort'
-  const color = manyAgents ? 'modelShort' : 'none'
+  const x = variants ? 'stack' : manyAgents ? 'agent' : 'modelShort'
+  const color = !variants && manyAgents ? 'modelShort' : 'none'
 
   return [
     {
       id: 'pass-rate',
-      heading: manyAgents ? 'Pass rate by harness and model' : variants ? 'Tasks completed per stack' : 'Tasks completed per model',
-      lede: manyAgents
+      heading: variants ? 'Tasks completed per stack' : manyAgents ? 'Pass rate by harness and model' : 'Tasks completed per model',
+      lede: manyAgents && !variants
         ? 'Color encodes the model and position the harness. Bars carry Wilson 95% intervals; with three trials per cell those are wide by design.'
         : 'The headline number, and the one to read most carefully: bars carry Wilson 95% intervals, and at one attempt per task those intervals are wide enough to overlap across most of the field. Ranking is fair game; declaring an adjacent pair different is not.',
       state: { recipe: 'bar', x, color, measure: 'passed', intervals: true, labels: true },
@@ -188,8 +189,8 @@ function mcpLine(rows: TrialRow[]): string {
   return `<small>${esc(servers.join('; ') || 'MCP server versions not recorded')} &middot; ${calls === null ? 'MCP calls not counted' : plural(calls, 'MCP call')}</small>`
 }
 
-/** One harness and model with several stacks, such as MCP setups: compare stacks, not models. */
-const byStack = (rows: TrialRow[]) => new Set(rows.map((r) => r.agent)).size === 1 && new Set(rows.map((r) => r.stack)).size > new Set(rows.map((r) => r.modelShort)).size
+/** Some harness and model ran with several stacks, such as MCP setups: compare stacks, not models. */
+const byStack = (rows: TrialRow[]) => new Set(rows.map((r) => r.stack)).size > new Set(rows.map((r) => `${r.agent}\u0000${r.modelShort}`)).size
 
 /** One row per model (or per stack when MCP setups vary), keyed to the same categorical slot the charts use. */
 function modelTiles(rows: TrialRow[]): string {

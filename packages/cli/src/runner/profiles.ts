@@ -16,6 +16,14 @@ export const MCP_HARNESSES = ['codex', 'claude-code', 'opencode', 'pi', 'terminu
 export const MCP_HEADER_HARNESSES = ['codex', 'claude-code']
 const reference = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 const printable = (value: unknown, max: number): value is string => typeof value === 'string' && !!value.trim() && value.length <= max && ![...value].some(c => c.charCodeAt(0) < 32)
+const SENSITIVE_NAME = /auth|cookie|key|token|secret|passw|signature|sig$|session|credential/i
+const SENSITIVE_VALUE = /^(?:(?:Bearer|Basic|Token)\s+)?\$\{[A-Za-z_][A-Za-z0-9_]*\}$/i
+/**
+ * Variables the worker, Harbor or a harness already set. Harbor fills MCP
+ * headers from the same environment the agent gets, so an MCP token under one
+ * of these names would replace a provider key, or send one to the MCP server.
+ */
+const RESERVED_VARIABLE = /^(PATH|HOME|USER|SHELL|LANG|LC_[A-Z]+|TMPDIR|PYTHONPATH|SSH_AUTH_SOCK|SSL_CERT_(FILE|DIR)|DOCKER_[A-Z_]+|HARBOR_[A-Z0-9_]*|HEVAL_[A-Z0-9_]*|OPENEVAL_[A-Z0-9_]*|(OPENAI|ANTHROPIC|CLAUDE|CODEX|MERGE|GEMINI|GOOGLE|VERTEX|XAI|GROK|AZURE|AWS|BEDROCK|OPENROUTER|DEEPSEEK|MISTRAL|GROQ|TOGETHER|FIREWORKS|NVIDIA|ZAI|MOONSHOT|KIMI|BASETEN|DAYTONA|OPENCODE|PI|LITELLM)_[A-Z0-9_]*)$/i
 
 /**
  * Check MCP servers before they reach Harbor. Credentials must be `${VAR}`
@@ -40,6 +48,8 @@ export function validateMcpServers(value: unknown, harness: string): { names: st
       let url: URL
       try { url = new URL(String(server.url)) } catch { throw new Error(`MCP server ${server.name}: give an http or https url.`) }
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error(`MCP server ${server.name}: give an http or https url without credentials.`)
+      // Profiles and harbor.json keep the url in plain text, so credentials belong in headers.
+      if ([...url.searchParams.keys()].some(key => SENSITIVE_NAME.test(key))) throw new Error(`MCP server ${server.name}: move credentials out of the url query into a header that references \${NAME}.`)
       if (server.headers !== undefined) {
         const headers = object(server.headers)
         if (Object.keys(headers).length && !MCP_HEADER_HARNESSES.includes(harness)) throw new Error(`MCP headers need ${MCP_HEADER_HARNESSES.join(' or ')}; Harbor does not forward them for ${harness}.`)
@@ -48,7 +58,9 @@ export function validateMcpServers(value: unknown, harness: string): { names: st
           if (!/^[A-Za-z0-9-]{1,64}$/.test(header) || !printable(raw, 4096)) throw new Error(`MCP server ${server.name}: invalid header ${header}.`)
           const found = [...raw.matchAll(reference)].map(match => match[1])
           if (raw.replace(reference, '').includes('${')) throw new Error(`MCP server ${server.name}: write header variables as \${NAME}, without defaults.`)
-          if (/authorization|cookie|key|token|secret/i.test(header) && !found.length) throw new Error(`MCP server ${server.name}: put the ${header} credential in the MCP env file and reference it as \${NAME}.`)
+          // A sensitive header is only a reference, optionally after an auth scheme: no literal part of the credential.
+          if (SENSITIVE_NAME.test(header) && !SENSITIVE_VALUE.test(raw.trim())) throw new Error(`MCP server ${server.name}: put the whole ${header} credential in the MCP env file and write the header as \${NAME} or Bearer \${NAME}.`)
+          for (const name of found) if (RESERVED_VARIABLE.test(name)) throw new Error(`MCP server ${server.name}: \${${name}} is reserved for the worker or a model provider. Use a name such as ${name.replace(/^[^_]*_?/, 'MCP_') || 'MCP_TOKEN'}.`)
           found.forEach(name => variables.add(name))
         }
       }
@@ -198,7 +210,9 @@ export function setupMergeProfiles(directory: string, bundledTask: string, model
   }
   const tasks = entry ? entry.taskHashes!.map(([task]) => ({ path: `benchmarks/${entry.id}/${task}` })) : [{ path: 'tasks/heval-setup' }]
   const configFor = (harness: string) => ({ n_attempts: 1, agents: [{ name: harness, model_name: model, ...(mcp ? { mcp_servers: mcp.servers } : {}) }], tasks })
-  const mcpTitle = mcpNames ? ` + MCP: ${mcpNames.names.join(', ')}` : ''
+  // Profile labels are limited to 160 characters; long server lists are summarised.
+  const mcpTitle = !mcpNames ? '' : (names => names.length <= 80 ? ` + MCP: ${names}` : ` + MCP: ${mcpNames.names.length} servers`)(mcpNames.names.join(', '))
+  const label = (title: string) => title.length <= 160 ? title : `${title.slice(0, 159)}…`
   for (const harness of harnesses) {
     const id = idFor(harness), existing = registry.profiles.find(p => p.id === id), config = join(directory, `${id}.json`)
     if (existing || existsSync(config)) {
@@ -207,12 +221,14 @@ export function setupMergeProfiles(directory: string, bundledTask: string, model
   }
   for (const harness of harnesses) {
     const id = idFor(harness)
-    if (registry.profiles.some(p => p.id === id)) continue
+    const existing = registry.profiles.find(p => p.id === id)
+    // Repeating setup with another --mcp-env file rotates the credentials; the approval is unchanged.
+    if (existing) { if (mcp?.envFile && existing.mcpEnvFile !== mcp.envFile) existing.mcpEnvFile = mcp.envFile; continue }
     writeJson(join(directory, `${id}.json`), configFor(harness))
     const env = mcp?.envFile ? { mcpEnvFile: mcp.envFile } : {}
     registry.profiles.push(entry
-      ? { id, title: `${entry.title}: ${harness} / ${model}${mcpTitle}`, benchmark: entry.title, config: `${id}.json`, provider: 'merge', timeoutSeconds: entry.timeoutSeconds ?? 3600, ...env }
-      : { id, title: `Merge smoke: ${harness}${mcpTitle}`, benchmark: 'OpenEval model connection smoke test', config: `${id}.json`, provider: 'merge', timeoutSeconds: 600, ...env })
+      ? { id, title: label(`${entry.title}: ${harness} / ${model}${mcpTitle}`), benchmark: entry.title, config: `${id}.json`, provider: 'merge', timeoutSeconds: entry.timeoutSeconds ?? 3600, ...env }
+      : { id, title: label(`Merge smoke: ${harness}${mcpTitle}`), benchmark: 'OpenEval model connection smoke test', config: `${id}.json`, provider: 'merge', timeoutSeconds: 600, ...env })
   }
   writeJson(path, registry)
   return harnesses.map(idFor)

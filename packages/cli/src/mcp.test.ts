@@ -80,10 +80,33 @@ test('MCP servers are checked before they reach Harbor', async () => {
   expect(() => validateMcpServers([files, files], 'codex')).toThrow('different name')
   expect(() => validateMcpServers([{ ...files, cwd: '/' }], 'codex')).toThrow('Unsupported MCP server field')
   expect(() => validateMcpServers([], 'codex')).toThrow('1 to 8')
+  // Credentials stay out of plain-text profile files and away from provider variables.
+  expect(() => validateMcpServers([{ ...context7, url: 'https://x.test/mcp?api_key=abc' }], 'codex')).toThrow('out of the url query')
+  expect(validateMcpServers([{ ...context7, url: 'https://x.test/mcp?region=eu' }], 'codex').names).toEqual(['context7'])
+  expect(() => validateMcpServers([{ ...context7, headers: { Authorization: 'Bearer sk-live-${SUFFIX}' } }], 'codex')).toThrow('whole Authorization credential')
+  expect(() => validateMcpServers([{ ...context7, headers: { 'X-Api-Key': 'abc${KEY}' } }], 'codex')).toThrow('whole X-Api-Key credential')
+  expect(validateMcpServers([{ ...context7, headers: { 'X-Api-Key': '${MCP_KEY}', 'X-Region': 'eu' } }], 'codex').variables).toEqual(['MCP_KEY'])
+  expect(() => validateMcpServers([{ ...context7, headers: { Authorization: 'Bearer ${OPENAI_API_KEY}' } }], 'codex')).toThrow('reserved')
+  expect(() => validateMcpServers([{ ...context7, headers: { Authorization: 'Bearer ${PATH}' } }], 'codex')).toThrow('reserved')
 
   const { directory, servers, env } = await worker()
   expect(() => setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers))).toThrow('Pass --mcp-env')
   writeFileSync(env, 'UNRELATED=1\n')
   expect(() => setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers, env))).toThrow('does not set CONTEXT7_KEY')
   expect(() => setupMergeProfiles(directory, bundledTask, model, ['pi'], undefined, undefined, readMcpSetup(servers, env))).toThrow('MCP headers need')
+})
+
+test('repeating setup with another --mcp-env file rotates it, and long server lists keep a valid title', async () => {
+  const { directory, servers, env } = await worker()
+  const [id] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers, env))
+  const rotated = join(directory, 'rotated.env')
+  writeFileSync(rotated, 'CONTEXT7_KEY="rotated-secret"\n')
+  expect(setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(servers, rotated))).toEqual([id])
+  expect(readJson<{ profiles: { id: string; mcpEnvFile?: string }[] }>(join(directory, 'profiles.json')).profiles.find(p => p.id === id)!.mcpEnvFile).toBe(rotated)
+
+  const long = join(directory, 'long.json')
+  writeFileSync(long, JSON.stringify({ servers: ['a', 'b', 'c'].map(letter => ({ name: letter.repeat(64), transport: 'stdio', command: 'npx' })) }))
+  const [longId] = setupMergeProfiles(directory, bundledTask, model, ['claude-code'], undefined, undefined, readMcpSetup(long))
+  const loaded = loadProfiles(join(directory, 'profiles.json')).find(p => p.public.id === longId)!
+  expect(loaded.public.title).toBe('Merge smoke: claude-code + MCP: 3 servers')
 })
