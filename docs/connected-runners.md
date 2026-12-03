@@ -32,8 +32,8 @@ manual smoke evidence may still record the Harbor version used when it was
 captured.
 
 The runner accepts only the exact Harbor version its CLI was built with. The
-published CLI 0.3.0 and 0.3.1 require Harbor 0.24.0; a CLI built from this
-revision requires 0.27.0. Upgrade Harbor and the CLI together. The earlier
+published CLI 0.4.0 and a CLI built from this revision require Harbor 0.27.0;
+the published CLI 0.3.0 and 0.3.1 require 0.24.0. Upgrade Harbor and the CLI together. The earlier
 `@mattferoz/heval@0.2.0` requires Harbor 0.23.0.
 
 ## Upgrading an existing worker to Harbor 0.27.0
@@ -94,19 +94,19 @@ for a command-by-command walkthrough from a fresh Ubuntu worker to a saved resul
 
 ## 1. Install the preview on Linux
 
-Use a dedicated Linux machine or VM you control, with Node.js 22+, Docker Engine and Compose available to your account, Python 3.12+, and Harbor **0.27.0** (0.24.0 for the published CLI 0.3.1). The machine must have outbound HTTPS access to your Convex deployment and any image/model providers used by its tasks. The browser never receives access to the Docker socket.
+Use a dedicated Linux machine or VM you control, with Node.js 22+, Docker Engine and Compose available to your account, Python 3.12+, and Harbor **0.27.0**. The machine must have outbound HTTPS access to your Convex deployment and any image/model providers used by its tasks. The browser never receives access to the Docker socket.
 
 Docker access grants substantial control of the host. This is a personal/trusted-worker architecture, not a public sandbox for untrusted users. Approve task files and agent configuration on the worker itself. Start with one task and one attempt.
 
-The published CLI 0.3.1 uses Harbor 0.24.0. Its installation command is:
+The published CLI 0.4.0 uses Harbor 0.27.0. Its installation command is:
 
 ```sh
-npm install -g @mattferoz/openeval@0.3.1
+npm install -g @mattferoz/openeval@0.4.0
 openeval --version
 openeval --help
 ```
 
-Expect version `0.3.1` and `setup`, `runner connect`, `runner start`, and
+Expect version `0.4.0` and `setup`, `runner connect`, `runner start`, and
 `runner setup` in the help output. Bun and a repository checkout are not required for the npm
 installation. Use the same command to upgrade an older installation, after
 active evaluations finish.
@@ -122,14 +122,14 @@ git clone --branch main https://github.com/MatthewFeroz/openeval.git
 cd openeval
 bun install --frozen-lockfile
 bun run cli:pack
-npm install -g ./.scratch/mattferoz-openeval-0.3.1.tgz
+npm install -g ./.scratch/mattferoz-openeval-0.4.0.tgz
 openeval --help
 ```
 
 Alternatively, copy the built tarball to each machine and install it with `npm install -g /path/to/package.tgz`. No Bun dependency is required on those machines. Don't install a tarball over a different CLI version while a run is active.
 
-With `uv` installed, install the Harbor version your CLI requires. A CLI built
-from this revision needs 0.27.0; the published 0.3.1 needs 0.24.0:
+With `uv` installed, install the Harbor version your CLI requires. The published
+0.4.0 and a CLI built from this revision need 0.27.0; the published 0.3.1 needs 0.24.0:
 
 ```sh
 uv tool install 'harbor==0.27.0'

@@ -41,6 +41,17 @@ address. The Docker and cross-platform setup checks were not run. The stray
 `0.0.0-stage` version was unpublished. `@mattferoz/heval` is deprecated with a
 message pointing to this package.
 
+Version `0.4.0` was published with the `latest` tag on 2026-12-03. Its registry
+tarball SHA-1 is `cc6b0d420c981f52826ba2644b9f8f0c49a12b3a`, matching the tested
+local artifact. It ships MCP comparisons and the pre-run MCP tool list to
+connected workers, needs Harbor 0.27.0, and is the first release under the MIT
+license. Before publication, `cli:test`, the CLI typecheck, `cli:smoke` and
+`cli:setup:smoke` passed on macOS, and the Release checks workflow passed on x64
+and ARM64 Linux. After publication, the fresh-cache registry smoke passed on
+macOS. Docker Desktop on Windows and WSL keepalive/relogin were not exercised.
+npm now scans new versions before serving them, so the registry and its tarball
+can take several minutes to return a just-published version.
+
 ## Prepare a release
 
 1. Set the next version in `packages/cli/package.json`.
@@ -105,8 +116,8 @@ npx @mattferoz/openeval@latest open
 
 Publishing the tested tarball avoids rebuilding between validation and upload.
 OpenEval's own code is MIT licensed. Versions up to and including 0.3.1 were
-published as `UNLICENSED`; the next published version is the first to ship the
-MIT license and its `LICENSE` file. The MIT license does not cover Harbor or
+published as `UNLICENSED`; 0.4.0 is the first to ship the MIT license and its
+`LICENSE` file. The MIT license does not cover Harbor or
 third-party artwork, fonts and marks. The shipped viewer includes no Merge font
 files or generated branded posters.
 
