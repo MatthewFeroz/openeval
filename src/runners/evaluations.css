@@ -78,27 +78,77 @@
   .evaluation-run-summary > button { align-self: stretch; }
 }
 
-/* Pre-run MCP tool list inside the comparison review. */
+/* Pre-run MCP tool list inside the comparison review: cards (list) or a tree. */
 .report-shell .mcp-map { margin: 0; padding: 16px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius-control); min-width: 0; }
-.report-shell .mcp-map-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 12px; }
+.report-shell .mcp-map-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 14px; }
+.report-shell .mcp-map-title { display: grid; gap: 2px; min-width: 0; }
 .report-shell .mcp-map-head h4 { margin: 0; font: 600 var(--type-sm) var(--sans); color: var(--white); }
 .report-shell .mcp-map-head small { margin: 0; font: var(--type-xs) var(--sans); color: var(--faint); }
+.report-shell .mcp-view-toggle { display: inline-flex; padding: 2px; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-pill); }
+.report-shell .mcp-view-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--muted); font: 500 var(--type-xs) var(--sans); cursor: pointer; }
+.report-shell .mcp-view-toggle button:hover { color: var(--white); }
+.report-shell .mcp-view-toggle button[aria-pressed="true"] { background: var(--panel-3); color: var(--white); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.report-shell .mcp-view-toggle button:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 .report-shell .mcp-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .report-shell .mcp-col { min-width: 0; }
 .report-shell .mcp-col h5 { margin: 0 0 8px; font: 500 var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
 .report-shell .mcp-empty { margin: 0; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-control); color: var(--muted); font: var(--type-xs) var(--sans); overflow-wrap: anywhere; }
-.report-shell .mcp-server { border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--panel); overflow: hidden; }
-.report-shell .mcp-server + .mcp-server { margin-top: 8px; }
-.report-shell .mcp-server-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
-.report-shell .mcp-server-head strong { font: 600 var(--type-sm) var(--sans); color: var(--white); overflow-wrap: anywhere; }
-.report-shell .mcp-server-head span { font: var(--type-xs) var(--mono); color: var(--faint); overflow-wrap: anywhere; }
-.report-shell .mcp-server-note { margin: 0; padding: 10px 12px; font: var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.report-shell .mcp-chip { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel-2); color: var(--muted); font: 500 11px/1 var(--mono); white-space: nowrap; }
+.report-shell .mcp-chip-count { color: var(--white); border-color: var(--line-strong); }
+.report-shell .mcp-version { font-weight: 400; color: var(--faint); }
+.report-shell .mcp-params { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.report-shell .mcp-param { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); color: var(--muted); font: 11px/1 var(--mono); }
+.report-shell .mcp-param-optional { border-style: dashed; background: transparent; color: var(--faint); }
 .report-shell .mcp-server-error { color: var(--fail-text); }
-.report-shell .mcp-tool { padding: 8px 12px; border-top: 1px solid var(--line-soft); min-width: 0; }
-.report-shell .mcp-server-head + .mcp-tool { border-top: 0; }
-.report-shell .mcp-tool code { display: inline-block; font: 500 var(--type-xs) var(--mono); color: var(--white); background: none; padding: 0; }
-.report-shell .mcp-tool p { margin: 2px 0 0; font: var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
-.report-shell .mcp-tool small { display: block; margin-top: 2px; font: 11px/16px var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+
+/* List view */
+.report-shell .mcp-servers { display: grid; gap: 8px; }
+.report-shell .mcp-server { border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--panel); overflow: hidden; }
+.report-shell .mcp-server-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
+.report-shell .mcp-server-title { display: grid; flex: 1; min-width: 0; }
+.report-shell .mcp-server-title strong { font: 600 var(--type-sm) var(--sans); color: var(--white); overflow-wrap: anywhere; }
+.report-shell .mcp-server-meta { font: 11px/16px var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+.report-shell .mcp-mono { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line-strong); background: linear-gradient(180deg, var(--panel-3), var(--panel-2)); color: var(--white); font: 600 var(--type-xs) var(--mono); }
+.report-shell .mcp-mono-error { border-color: var(--fail-line); background: var(--fail-bg); color: var(--fail-text); }
+.report-shell .mcp-mono-not-probed, .report-shell .mcp-mono-missing { border-style: dashed; background: transparent; color: var(--faint); }
+.report-shell .mcp-server-error .mcp-server-head, .report-shell .mcp-server-not-probed .mcp-server-head, .report-shell .mcp-server-missing .mcp-server-head { border-bottom-color: transparent; }
+.report-shell .mcp-server-note { margin: 0; padding: 10px 12px; font: var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.report-shell .mcp-server-head + .mcp-server-note { padding-top: 0; }
+.report-shell .mcp-tools { list-style: none; margin: 0; padding: 4px; }
+.report-shell .mcp-tool { padding: 8px; border-radius: 6px; min-width: 0; }
+.report-shell .mcp-tool:hover { background: var(--accent-soft); }
+.report-shell .mcp-tool-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.report-shell .mcp-tool code, .report-shell .mcp-leaf code { font: 500 var(--type-xs) var(--mono); color: var(--white); background: none; padding: 0; overflow-wrap: anywhere; }
+.report-shell .mcp-tool p { margin: 4px 0 0; font: var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.report-shell .mcp-tools + .mcp-server-note { border-top: 1px solid var(--line-soft); }
+
+/* Tree view */
+.report-shell .mcp-tree-root { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--panel); min-width: 0; }
+.report-shell .mcp-tree { list-style: none; margin: 0; padding: 0 0 0 9px; min-width: 0; }
+.report-shell .mcp-node { position: relative; padding: 6px 0 0 20px; min-width: 0; }
+.report-shell .mcp-node::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--line-strong); }
+.report-shell .mcp-node:last-child::before { bottom: auto; height: 17px; }
+.report-shell .mcp-node::after { content: ""; position: absolute; left: 0; top: 17px; width: 14px; border-top: 1px solid var(--line-strong); }
+.report-shell .mcp-node > details { margin: 0; padding: 0; border: 0; }
+.report-shell .mcp-node > details > .mcp-tree { padding-left: 4px; }
+.report-shell .mcp-tree-root > .mcp-tree { padding-left: 4px; }
+.report-shell .mcp-node:not(.mcp-leaf) > .mcp-node-note { padding-left: 16px; }
+.report-shell .mcp-node-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 22px; min-width: 0; }
+.report-shell .mcp-node-row strong { font: 600 var(--type-xs) var(--sans); color: var(--white); overflow-wrap: anywhere; }
+.report-shell .mcp-root-row strong { font-size: var(--type-sm); }
+.report-shell summary.mcp-node-row { cursor: pointer; list-style: none; border-radius: 6px; }
+.report-shell summary.mcp-node-row::-webkit-details-marker { display: none; }
+.report-shell summary.mcp-node-row::after { content: ""; width: 6px; height: 6px; margin-left: -2px; border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(45deg) translateY(-2px); transition: transform 120ms ease; }
+.report-shell details:not([open]) > summary.mcp-node-row::after { transform: rotate(-45deg); }
+.report-shell summary.mcp-node-row:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.report-shell .mcp-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pass); box-shadow: 0 0 0 3px var(--pass-bg); }
+.report-shell .mcp-dot-error { background: var(--fail); box-shadow: 0 0 0 3px var(--fail-bg); }
+.report-shell .mcp-dot-not-probed, .report-shell .mcp-dot-missing { background: transparent; border: 1.5px dashed var(--faint); box-shadow: none; }
+.report-shell .mcp-root-mark { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--white); }
+.report-shell .mcp-node-note { margin: 2px 0 0; font: var(--type-xs) var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.report-shell .mcp-node-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.report-shell .mcp-leaf:hover .mcp-node-desc { white-space: normal; color: var(--muted); }
 @media (max-width: 720px) {
   .report-shell .mcp-cols { grid-template-columns: minmax(0, 1fr); }
 }
+
