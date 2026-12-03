@@ -32,10 +32,15 @@ A setup check verifies execution; it is not a capability score.
 
 This checkout also includes guided first-run setup, per-run resource and
 parallelism controls, live trial monitoring, and public Merge Gateway model
-pricing. The upcoming `openeval setup` command prepares a persistent Linux worker
-in Docker; see [one-command setup](docs/setup-command.md) for source-build
-instructions and release status. The [first-evaluation guide](docs/first-evaluation.md)
-covers the manual setup supported by the published CLI.
+pricing. The published CLI (`@mattferoz/openeval` 0.4.0, MIT License) includes
+`openeval setup`, which prepares a persistent Linux worker in Docker:
+
+```sh
+npx @mattferoz/openeval@latest setup --harnesses codex
+```
+
+See [one-command setup](docs/setup-command.md). The [first-evaluation guide](docs/first-evaluation.md)
+covers manual worker setup.
 
 The source also includes guided harness/model comparisons, immutable baselines,
 and reviewed trial evidence. An invite-only managed execution path uses a
@@ -129,6 +134,7 @@ commands is synthetic. See [the exporter guide](harbor/report/README.md) and
 
 ## Documentation
 
+- [Project wiki](https://github.com/MatthewFeroz/openeval/wiki)
 - [Connected runners](docs/connected-runners.md)
 - [Current evaluation flow](docs/current-evaluation-flow.md)
 - [Provider connections](docs/provider-connections.md)
