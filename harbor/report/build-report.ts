@@ -239,7 +239,7 @@ function efficiencyTable(rows: TrialRow[]): string {
       rate: ts.length ? passes.length / ts.length : 0,
       totalCost,
       unpriced: ts.length - costs.length,
-      perSuccess: totalCost !== null && passes.length ? totalCost / passes.length : null,
+      perSuccess: costPerSuccess(ts),
       medianPassSecs: median(nums(passes, 'agentSeconds')),
       derived: ts.filter((r) => r.costSource === 'derived').length,
     }
