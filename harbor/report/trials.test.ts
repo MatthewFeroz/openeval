@@ -75,6 +75,11 @@ describe('Harbor exports', () => {
     }
     expect(readTrial(fixture({ name: 'pi', model_name: 'openai/openai/gpt-6.1-sol', env: merge }).dir, null)).toMatchObject({ model: 'openai/gpt-6.1-sol', provider: 'openai', modelShort: 'gpt-6.1-sol' })
   })
+  test('rejects a folder of jobs instead of reporting each job as a failed trial', () => {
+    const { root, dir } = fixture()
+    writeFileSync(join(dir, 'result.json'), JSON.stringify({ id: 'job-id', started_at: '2026-12-01T00:00:00Z', n_total_trials: 2, stats: {} }))
+    expect(() => exportJob(root, null)).toThrow(`Choose one job, such as ${dir}`)
+  })
   test('fails visibly for incomplete or malformed trials', () => {
     const { root, dir } = fixture()
     writeFileSync(join(dir, 'result.json'), '{bad')

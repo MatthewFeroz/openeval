@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { SLOW_TRIAL_SECONDS, type JobExport, type TrialRow } from '../../src/charts/trial'
 import { loadCatalog, priceTokens, routeFor, type Catalog } from '../gateway/catalog'
 import { countRequests, readProxyLog, readTurns, type Window } from './turns'
@@ -99,6 +99,7 @@ export function readTrial(dir: string, catalog?: Catalog | null, opts: ReadOptio
   // Connected terminal exports contain only finished verifier outcomes. A stopped
   // trial's absent reward (or partially written result) is not a verifier failure.
   if (opts.verifiedOnly && (!res || typeof res !== 'object' || !str(res.finished_at) || !Number.isFinite(Date.parse(String(res.finished_at))) || res.exception_info || num(findReward(res.verifier_result)) === null)) return null
+  if (num(res.n_total_trials) !== null) throw new Error(`${dirname(resolve(dir))} contains Harbor jobs, not trials. Choose one job, such as ${resolve(dir)}.`)
   // Harbor may omit default values (including the Oracle agent) from config.json.
   // result.json retains the fully resolved configuration; old exports keep the
   // explicit per-trial config as the overriding source.

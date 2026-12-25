@@ -11,7 +11,7 @@ export function validateExport(value: unknown): JobExport {
   if (job.schemaVersion !== 1 || typeof job.job !== 'string' || !job.job.trim() || !Array.isArray(job.rows)) {
     throw new Error('Expected a normalized OpenEval job export (schemaVersion: 1, job, rows). Open project/bundle files with Studio’s “Open export” button.')
   }
-  if (!job.rows.length) throw new Error('No completed trials found. Wait for a Harbor trial to finish, then open this job again.')
+  if (!job.rows.length) throw new Error('No completed trials found. Choose a Harbor job folder, such as ./jobs/my-run, with at least one finished trial.')
   for (const [index, row] of job.rows.entries()) {
     if (!row || typeof row !== 'object') throw new Error(`Trial ${index + 1} is not an object.`)
     for (const key of ['trial', 'task', 'taskFull', 'agent', 'model', 'modelShort', 'stack'] as const) {
