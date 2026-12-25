@@ -14,7 +14,7 @@ const fmtTokens = (n: number | null | undefined) =>
   n === null || n === undefined ? '-' : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}k` : String(n)
 const fmtSeconds = (s: number | null | undefined) =>
   s === null || s === undefined ? '-' : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${s.toFixed(s < 10 ? 1 : 0)}s`
-const fmtCost = (c: number | null | undefined) => (c === null || c === undefined ? '-' : `$${c.toFixed(c < 1 ? 3 : 2)}`)
+const fmtCost = (c: number | null | undefined) => formatValue(c, 'costUsd')
 const pct = (n: number) => `${Math.round(n * 100)}%`
 
 /** Cache is a subset of input in the provider accounting, so split it out. */

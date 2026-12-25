@@ -402,7 +402,11 @@ export function buildChart(rows: TrialRow[], input: Partial<ChartState>, fields:
   const theme = THEMES[state.theme]
   const definition = (key: string) => fields.find((field) => field.key === key)
   const fieldLabel = (key: string) => definition(key)?.label ?? DIMENSION_LABEL[key] ?? MEASURE_LABEL[key] ?? key.replace(/^custom:/, '')
-  const defaultFormat = (m: Measure) => definition(m)?.format ?? MEASURE_FORMAT[m] ?? (definition(m)?.unit === 'ratio' ? '.0%' : '~g')
+  const plotsSubCent = (m: Measure) => m === 'costUsd' && table.some((row) => {
+    const cost = m === state.measure ? row.value : row.xValue
+    return typeof cost === 'number' && cost > 0 && cost < 0.01
+  })
+  const defaultFormat = (m: Measure) => definition(m)?.format ?? (plotsSubCent(m) ? '$.4f' : MEASURE_FORMAT[m]) ?? (definition(m)?.unit === 'ratio' ? '.0%' : '~g')
   const fmt = (m: Measure) => (m === state.measure && state.format ? state.format : defaultFormat(m))
   function tooltipFields(dims: Dimension[], measure: Measure, fmt: (m: Measure) => string, extra: { field: string; title: string; format?: string }[] = []) {
     return [
@@ -623,7 +627,7 @@ export function buildChart(rows: TrialRow[], input: Partial<ChartState>, fields:
       missingNote(table, state.measure)
       const isRate = (state.measure === 'passed' || state.measure === 'reward' || definition(state.measure)?.unit === 'ratio') && state.aggregate !== 'sum'
       const values = table.map((r) => r.value).filter((v): v is number => typeof v === 'number')
-      const [lo, hi] = isRate && state.aggregate !== 'sum' ? [0, 1] : [Math.min(0, ...values), Math.max(...values)]
+      const [lo, hi] = isRate && state.aggregate !== 'sum' ? [0, 1] : [Math.min(0, ...values), values.length ? Math.max(...values) : 1]
       const mid = (lo + hi) / 2
       // The ramp runs light->dark in light mode and dark->light in dark mode, so
       // the readable ink flips at the midpoint in opposite directions.
@@ -653,7 +657,7 @@ export function buildChart(rows: TrialRow[], input: Partial<ChartState>, fields:
               field: 'value',
               type: 'quantitative',
               scale: { domain: [lo, hi], range: [...theme.sequential] },
-              legend: { title: fieldLabel(state.measure), format: fmt(state.measure), direction: 'horizontal', gradientLength: 160, gradientThickness: 8 },
+              legend: values.length ? { title: fieldLabel(state.measure), format: fmt(state.measure), direction: 'horizontal', gradientLength: 160, gradientThickness: 8 } : null,
             },
             tooltip: tooltipFields(dims, state.measure, fmt),
           },
@@ -663,7 +667,7 @@ export function buildChart(rows: TrialRow[], input: Partial<ChartState>, fields:
         layers.push({
           mark: { type: 'text' },
           encoding: {
-            text: { field: 'value', type: 'quantitative', format: fmt(state.measure) },
+            text: { condition: { test: 'datum.value === null', value: '-' }, field: 'value', type: 'quantitative', format: fmt(state.measure) },
             color: inkOnCell,
           },
         })
@@ -728,7 +732,7 @@ export function formatValue(v: number | null | undefined, measure: Measure): str
     case 'reward':
       return `${Math.round(v * 100)}%`
     case 'costUsd':
-      return `$${v.toFixed(v < 1 ? 3 : 2)}`
+      return `$${v.toFixed(v > 0 && v < 0.01 ? 4 : v < 1 ? 3 : 2)}`
     case 'agentSeconds':
     case 'totalSeconds':
       return `${v.toFixed(1)}s`
