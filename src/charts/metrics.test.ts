@@ -35,3 +35,20 @@ test('Wilson controls only appear for a mean pass rate', () => {
   expect(controlsFor({ ...DEFAULT_STATE, measure: 'costUsd' }).has('intervals')).toBe(false)
   expect(controlsFor({ ...DEFAULT_STATE, aggregate: 'sum' }).has('intervals')).toBe(false)
 })
+
+test('cost charts keep sub-cent prices apart and mark missing ones', async () => {
+  const svg = async (costs: (number | null)[], recipe: 'bar' | 'matrix') => {
+    const rows = costs.map((costUsd, index) => ({ ...trial(1, costUsd), task: 'cache', modelShort: `model-${index}` }))
+    const chart = buildChart(rows, { recipe, x: 'modelShort', row: 'task', color: 'none', measure: 'costUsd' })
+    const view = new View(parse(compile(chart.spec).spec), { renderer: 'none' })
+    try { return await view.runAsync().then(() => view.toSVG()) } finally { view.finalize() }
+  }
+  const priced = await svg([0.0004, 0.0021], 'bar')
+  expect(priced).toContain('>$0.0004<')
+  expect(priced).toContain('>$0.0021<')
+  expect(await svg([0.4, 1.2], 'bar')).toContain('>$1.20<')
+  const partial = await svg([0.4, null], 'matrix')
+  expect(partial).toContain('>-<')
+  expect(partial).not.toContain('>null<')
+  expect(await svg([null, null], 'matrix')).not.toContain('>null<')
+})
