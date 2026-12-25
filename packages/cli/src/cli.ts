@@ -127,7 +127,9 @@ async function main() {
       console.log(`Created profiles: ${profiles.join(', ')}. No model calls made.\nTest each with: openeval runner test --profile <id> (uses model credits).`)
     } else if (path === 'test') {
       if (!values.profile || values.url) throw new Error('Use runner test --profile <profile-id>. This executes the profile using model credits.')
-      const profile = loadProfiles(values.profiles ? resolve(values.profiles) : join(directory, 'profiles.json'), directory).find(p => p.public.id === values.profile)
+      const registry = values.profiles ? resolve(values.profiles) : join(directory, 'profiles.json')
+      if (!existsSync(registry)) throw new Error(`No profiles at ${registry}. Run openeval runner setup first.`)
+      const profile = loadProfiles(registry, directory).find(p => p.public.id === values.profile)
       if (!profile) throw new Error('Profile not found. Run runner setup first.')
       const health = await checkRunner(values.harbor ?? 'harbor')
       if (!health.ready) throw new Error(health.health)
