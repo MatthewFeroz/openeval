@@ -223,7 +223,7 @@ export function RunList({ rows, sort, onSort, selected, onSelect }: {
     <div className="panel">
       <div className="card-head">
         <div className="title"><Activity size={13} /><span>Trials</span><small>{rows.length} runs · click a row for the trace detail</small></div>
-        <div className="right"><small>tokens: fresh / cache / output</small></div>
+        <div className="right hide-narrow"><small>tokens: fresh / cache / output</small></div>
       </div>
       {rows.length ? (
         <table className="runs">

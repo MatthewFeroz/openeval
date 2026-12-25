@@ -426,7 +426,8 @@ html, body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--w
 }
 .studio .avatar img { width: 16px; height: 16px; object-fit: contain; }
 .studio .avatar img[src*='codex'] { filter: invert(1); }
-.studio .run-row .who, .studio .run-row .what { max-width: 260px; }
+.studio .run-row .who, .studio .run-row .what { width: 20%; max-width: 0; }
+.studio .run-row .who { width: 17%; }
 .studio .run-row .who strong, .studio .run-row .what strong, .studio .run-row .who small, .studio .run-row .what small, .studio .run-row .tokens small {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -479,6 +480,10 @@ html, body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--w
 
 /* -- narrow viewports ------------------------------------------------------ */
 
+@media (max-width: 1000px) {
+  .studio .panel .hide-narrow { display: none; }
+}
+
 @media (max-width: 900px) {
   .studio .workspace { grid-template-columns: minmax(0, 1fr); }
   .studio .side {
@@ -488,7 +493,6 @@ html, body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--w
   .studio .main { padding: 16px 14px 48px; }
   .studio .crumbs .job-select select { max-width: 180px; }
   .studio .topbar .actions .label-text { display: none; }
-  .studio .runs .hide-narrow { display: none; }
 }
 
 @media (max-width: 720px) {
@@ -507,6 +511,8 @@ html, body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--w
   .studio .crumbs > svg:first-child { display: none; }
   .studio .head h1 { font-size: 19px; }
   .studio .runs .hide-mobile { display: none; }
+  .studio .run-row .who { width: 32%; }
+  .studio .run-row .what { width: 36%; }
   .studio .runs th:first-child, .studio .runs td:first-child { padding-left: 10px; }
   .studio .modebar { align-items: flex-start; flex-direction: column; gap: 6px; }
   .studio .modebar > strong { margin-left: 0; }
