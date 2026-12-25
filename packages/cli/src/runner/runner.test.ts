@@ -3,7 +3,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test'
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { cloudUrl } from './client'
+import { cloudUrl, runnerStatus } from './client'
 import { initializeProfiles, loadProfiles, snapshotProfile, requestedProfile } from './profiles'
 import { readJson, writeJson } from './files'
 import * as files from './files'
@@ -20,6 +20,9 @@ test('pairing refuses credential-bearing URLs, insecure origins and unrelated ho
   expect(cloudUrl('http://127.0.0.1:3210', true)).toBe('http://127.0.0.1:3210')
   expect(cloudUrl('http://localhost:3210', true)).toBe('http://localhost:3210')
   expect(() => cloudUrl('http://192.168.1.2:3210', true)).toThrow()
+})
+test('status before pairing says to connect first', () => {
+  expect(() => runnerStatus(state())).toThrow('Run openeval runner connect first')
 })
 test('matching profiles are portable across machines and changes alter the content digest', () => {
   const a = state(), b = state()

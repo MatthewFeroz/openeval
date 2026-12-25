@@ -18,6 +18,11 @@ import type { RunMonitoring } from '../../../../src/runners/monitoring'
 
 type Connection = { url: string; credential: string; id?: string; name?: string; pendingCode?: string }
 const exec = promisify(execFile)
+function readConnection(directory: string) {
+  const path = join(directory, 'connection.json')
+  if (!existsSync(path)) throw new Error(`No paired machine in ${directory}. Run openeval runner connect first, or pass the --state directory you paired with.`)
+  return readJson<Connection>(path)
+}
 export function cloudUrl(input: string, allowLocal = process.env.HEVAL_RUNNER_ALLOW_LOCAL_CONVEX === '1') {
   const url = new URL(input)
   const cloud = url.protocol === 'https:' && /^[a-z0-9-]+\.convex\.cloud$/.test(url.hostname) && !url.port
@@ -68,8 +73,8 @@ function acquireLocalLock(directory: string) {
 }
 export async function runDaemon(options: { directory: string; harbor: string; supervisor: string; profileFile?: string; signal?: AbortSignal; pollMs?: number; onEvent?: (text: string) => void }) {
   if (process.platform !== 'linux') throw new Error('Connected runners currently require Linux.')
-  const directory = resolve(options.directory), path = join(directory, 'connection.json')
-  const connection = readJson<Connection>(path)
+  const directory = resolve(options.directory)
+  const connection = readConnection(directory)
   if (!connection.id || connection.pendingCode) throw new Error('Complete runner connect before starting the daemon.')
   const release = acquireLocalLock(directory)
   const cloud = client(connection.url), credential = connection.credential, session = randomSecret()
@@ -200,7 +205,7 @@ export async function runDaemon(options: { directory: string; harbor: string; su
 }
 
 export function runnerStatus(directory: string) {
-  const connection = readJson<Connection>(join(directory, 'connection.json'))
+  const connection = readConnection(directory)
   const runs = join(directory, 'runs')
   return { id: connection.id ?? null, name: connection.name ?? 'Pairing pending', url: connection.url, paired: !!connection.id, runs: existsSync(runs) ? readdirSync(runs).map(id => ({ id, running: supervisorAlive(join(runs, id)), outcome: existsSync(join(runs, id, 'outcome.json')) ? readJson<Outcome>(join(runs, id, 'outcome.json')).status : null })) : [] }
 }
